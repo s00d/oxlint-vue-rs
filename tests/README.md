@@ -27,12 +27,8 @@ Rules: one story per test with a Given / When / Then doc comment; compare report
 ids, exit codes and file contents, not message texts; a new regression is a new step or story, a
 surviving mutant is closed by extending a model or story, never by a one-function test.
 
-Per-test timeouts: `.config/nextest.toml` (`cargo nextest run`). Mutation testing is local only:
-`cargo mutants` (uses nextest via `.cargo/mutants.toml`). Pass only the tests that reach the mutated
-code, e.g. `cargo mutants --file src/config.rs -- -E 'test(/^(model_project|config|cli)::/)'`, and
-run one `cargo mutants` at a time. Mutants are a map of weak spots, not a score: close the
-survivors that show a real gap, note the unobservable ones in `.cargo/mutants.toml`, do not re-run to
-re-verify.
+Per-test timeouts: `.config/nextest.toml` (`cargo nextest run`). Mutation testing is local only, one
+scoped run at a time: see [docs/mutation.md](../docs/mutation.md).
 
 ## Inventory (rewrite of 2026-11)
 

@@ -1,4 +1,4 @@
-//! Fix-verification core, shared by `tests/fixes.rs` (fast checks on the upstream inputs) and
+//! Fix-verification core, shared by `tests/it` (fix corpus and fix stories) and
 //! `examples/fix_check.rs` (the corpus driver behind `scripts/fix-check.mjs`).
 //!
 //! For one input and one rule configuration it runs the `--fix` loop (single ESLint-style passes until

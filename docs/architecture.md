@@ -34,6 +34,6 @@ eslint-plugin-vue parity, which is this project's acceptance criterion.
 ## Parity testing
 
 - `tests/upstream/*.json`: every eslint-plugin-vue RuleTester case for our 210 rules, with the output of the real
-  rule through ESLint (locations, messages, fix output, suggestions). `tests/upstream.rs` replays all of them.
-- `tests/parser_fixtures.rs`: vue-eslint-parser's AST fixtures (tree, tokens, errors).
+  rule through ESLint (locations, messages, fix output, suggestions). `tests/it/upstream.rs` replays all of them.
+- `tests/it/parser_fixtures.rs`: vue-eslint-parser's AST fixtures (tree, tokens, errors).
 - Real corpora (`scripts/compare-corpus.mjs`): eslint-plugin-vue vs us on thousands of `.vue` files.
