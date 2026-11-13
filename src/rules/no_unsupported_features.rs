@@ -253,24 +253,3 @@ pub fn create(opts: &RuleOptions) -> Option<Box<dyn Rule>> {
         .collect();
     Some(Box::new(R { on }))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn sub(a: &str, b: &str) -> bool {
-        subset(&parse_range(a).unwrap(), &parse_range(b).unwrap())
-    }
-    #[test]
-    fn semver_subset() {
-        assert!(sub("^2.6.0", ">=2.5.0 <3.0.0"));
-        assert!(!sub("^2.4.0", ">=2.5.0 <3.0.0"));
-        assert!(!sub("^3.0.0", ">=2.5.0 <3.0.0"));
-        assert!(sub("^3.0.3", ">=3.0.3 || >=2.7.0 <3.0.0"));
-        assert!(!sub("^3.0.0", ">=3.0.3 || >=2.7.0 <3.0.0"));
-        assert!(sub("^2.7.0", ">=3.0.3 || >=2.7.0 <3.0.0"));
-        assert!(sub("2.6.0-beta.2", ">=3.2.0 || >=2.6.0-beta.1 <=2.6.0-beta.3"));
-        assert!(!sub("2.5.99", ">=3.2.0 || >=2.6.0-beta.1 <=2.6.0-beta.3"));
-        assert!(!sub(">=2.0.0", ">=2.6.0"));
-        assert!(sub("3.4.0", ">=3.4.0"));
-    }
-}

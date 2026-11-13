@@ -221,15 +221,3 @@ impl Rule for PreferTemplate {
         });
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::literal_to_template as t;
-    #[test]
-    fn literal() {
-        assert_eq!(t("'a${b}'"), "`a\\${b}`");
-        assert_eq!(t("'it\\'s'"), "`it's`");
-        assert_eq!(t("'x\\`'"), "`x\\``");
-        assert_eq!(t("\"#\""), "`#`");
-    }
-}

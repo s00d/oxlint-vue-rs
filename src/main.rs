@@ -304,7 +304,7 @@ impl Configs {
         }
         let cfg = match &path {
             Some(p) => Config::load(p)?,
-            None => Config::empty(&self.cwd),
+            None => Config::empty(),
         };
         for w in &cfg.warnings {
             eprintln!("warning: {w}");

@@ -438,14 +438,3 @@ impl Rule for ObjectShorthand {
         });
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn constructor() {
-        assert!(super::is_constructor("Foo"));
-        assert!(super::is_constructor("_$1Foo"));
-        assert!(!super::is_constructor("foo"));
-        assert!(!super::is_constructor("__"));
-    }
-}

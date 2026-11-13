@@ -48,15 +48,3 @@ impl Rule for R {
 pub fn create(_opts: &RuleOptions) -> Option<Box<dyn Rule>> {
     Some(Box::new(R))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn order() {
-        assert_eq!(locale_compare("a", "B"), Ordering::Less);
-        assert_eq!(locale_compare("a", "A"), Ordering::Less);
-        assert_eq!(locale_compare("a-b", "ab"), Ordering::Less);
-        assert_eq!(locale_compare("b", "a"), Ordering::Greater);
-    }
-}

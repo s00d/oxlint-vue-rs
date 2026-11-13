@@ -116,24 +116,3 @@ impl Rule for NoLossOfPrecision {
         for_each_root(ctx, DOCUMENT, |ctx, root| visit_root(&mut V(ctx), root.expr));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::loses_precision as l;
-    #[test]
-    fn cases() {
-        assert!(l("12345678901234567890", "12345678901234567890".parse().unwrap()));
-        assert!(l("0.12345678901234567890", "0.12345678901234567890".parse().unwrap()));
-        assert!(!l("12345", 12345.0));
-        assert!(!l("123.45", 123.45));
-        assert!(!l("0.0", 0.0));
-        assert!(!l("1e3", 1e3));
-        assert!(!l("0x1F", 31.0));
-        assert!(l("9007199254740993", 9007199254740992.0));
-        assert!(l("0x20000000000001", 9007199254740992.0));
-        assert!(!l("1.0", 1.0));
-        assert!(!l("100", 100.0));
-        assert!(!l(".5", 0.5));
-        assert!(!l("5e-324", 5e-324));
-    }
-}

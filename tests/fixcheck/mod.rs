@@ -373,3 +373,42 @@ pub fn check_suggestions(
     }
     out
 }
+
+/// (rule, problem tag): known and accepted, with the reason.
+pub const ACCEPTED: &[(&str, &str, &str)] = &[
+    // Removing a block / an element's children is the purpose of these fixes.
+    ("no-empty-component-block", "blocks", "removes blocks"),
+    (
+        "no-empty-component-block",
+        "blocks:script-count",
+        "removes blocks",
+    ),
+    ("no-child-content", "comments", "removes the children"),
+    (
+        "prefer-define-options",
+        "blocks:script-count",
+        "moves the options, drops the emptied block",
+    ),
+    // Upstream's expected output (quote-props invalid0) puts `"` in an unquoted attribute value:
+    // a spec parse error that Vue and browsers accept.
+    ("quote-props", "parse", "upstream expected output"),
+    // Unclosed tags at the end of a broken template (`<div>` + EOF): the inserted end tags land before
+    // a trailing comment.
+    ("html-end-tags", "parse", "broken input"),
+    ("html-end-tags", "no-converge", "broken input"),
+    // `v-slot=/**/` (an attribute value that is only a comment): vue-eslint-parser's token store skips
+    // the comment, so eslint-plugin-vue deletes it too.
+    ("no-multi-spaces", "parse", "comment-only attribute value"),
+    (
+        "html-closing-bracket-spacing",
+        "parse",
+        "comment-only attribute value",
+    ),
+];
+
+/// Whether `problem` of `rule` is in [`ACCEPTED`].
+pub fn accepted(rule: &str, problem: &str) -> bool {
+    ACCEPTED
+        .iter()
+        .any(|(r, p, _)| *r == rule && (problem == *p || problem.starts_with(&format!("{p}:"))))
+}
