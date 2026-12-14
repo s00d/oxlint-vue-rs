@@ -11,7 +11,7 @@
 [![License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)](https://github.com/s00d/oxlint-vue-rs/blob/main/LICENSE)
 [![GitHub issues](https://img.shields.io/github/issues/s00d/oxlint-vue-rs?style=for-the-badge)](https://github.com/s00d/oxlint-vue-rs/issues)
 [![GitHub stars](https://img.shields.io/github/stars/s00d/oxlint-vue-rs?style=for-the-badge)](https://github.com/s00d/oxlint-vue-rs/stargazers)
-[![Donate](https://img.shields.io/badge/Donate-Donationalerts-ff4081?style=for-the-badge)](https://www.donationalerts.com/r/s00d88)
+[![Donate](https://img.shields.io/badge/Donate-DALink-ff4081?style=for-the-badge)](https://dalink.to/s00d88)
 
 All of [eslint-plugin-vue](https://eslint.vuejs.org/) for projects that use [oxlint](https://oxc.rs): the
 **210 rules oxlint does not have** — `<template>` rules included — written in Rust on the oxc toolchain.
