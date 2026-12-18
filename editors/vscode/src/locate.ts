@@ -104,12 +104,12 @@ function isNodeScript(file: string): boolean {
   }
 }
 
-/** `script` run by `nodePath`, or by VS Code's own Node (Electron as Node) when empty. */
+/** `script` run by `nodePath`; empty: by `node` on PATH, and only without one by VS Code's own Node
+ * (Electron as Node), which cannot load oxlint's JS plugins (`jsPlugins` in .oxlintrc.json fails there). */
 function node(script: string, nodePath: string): Cmd {
   const real = fs.realpathSync(script)
-  return nodePath
-    ? { command: nodePath, args: [real] }
-    : { command: process.execPath, args: [real], env: { ELECTRON_RUN_AS_NODE: '1' } }
+  const command = nodePath || onPath(win ? 'node.exe' : 'node')
+  return command ? { command, args: [real] } : { command: process.execPath, args: [real], env: { ELECTRON_RUN_AS_NODE: '1' } }
 }
 
 function isMusl(): boolean {

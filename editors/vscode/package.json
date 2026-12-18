@@ -2,7 +2,7 @@
   "name": "oxlint-vue-rs",
   "displayName": "Oxlint Vue (oxlint-vue-rs + oxlint + oxfmt)",
   "description": "eslint-plugin-vue rules (oxlint-vue-rs), oxlint and oxfmt in one extension: problems, quick fixes, fix all, formatting.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "s00d",
   "license": "MIT",
   "repository": {
@@ -92,7 +92,7 @@
           "type": "string",
           "default": "",
           "scope": "resource",
-          "description": "Node used to run oxlint and oxfmt (they are JS): a real node executable (a name on PATH or a path), not a .cmd shim. Empty: VS Code's own Node."
+          "description": "Node used to run oxlint and oxfmt (they are JS): a real node executable (a name on PATH or a path), not a .cmd shim. Empty: node on PATH, else VS Code's own Node (which cannot load jsPlugins)."
         },
         "oxlintVueRs.oxfmt.path": {
           "type": "string",

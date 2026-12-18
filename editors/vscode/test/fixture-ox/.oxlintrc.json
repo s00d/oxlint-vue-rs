@@ -1,0 +1,1 @@
+{ "jsPlugins": ["./js-plugin.mjs"], "rules": { "probe/mark": "error" } }

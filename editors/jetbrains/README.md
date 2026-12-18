@@ -5,6 +5,12 @@ One plugin for PhpStorm, WebStorm and IntelliJ IDEA Ultimate (2026.1.4+): proble
 Install it instead of the separate oxc plugin; the oxlint-vue-rs server does not run oxlint (no double
 diagnostics).
 
+![Problems](images/1-editor.png)
+
+![Quick fix](images/2-quick-fix.png)
+
+![Settings and status](images/3-settings.png)
+
 | engine | how | files |
 |---|---|---|
 | vue-rs | `oxlint-vue-rs --lsp` (platform LSP: diagnostics + code actions only; one server per project) | `.vue` |

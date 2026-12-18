@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1 — 2026-12-18
+
+- Fix (VS Code): oxlint failed to load `jsPlugins` from `.oxlintrc.json` ("JS plugins are not supported in JS
+  runtimes which do not support external `ArrayBuffer`s (e.g. Electron)"). With `oxlintVueRs.nodePath` empty,
+  oxlint and oxfmt now run on `node` from `PATH`; VS Code's own Node is only the fallback.
+- VS Code Marketplace and JetBrains Marketplace pages: a full description, What's New from this changelog, and
+  screenshots.
+
 ## 0.2.0 — 2026-12-18
 
 Editor support: a language server and plugins for VS Code and JetBrains IDEs.

@@ -26,6 +26,27 @@ dependencies {
 
 intellijPlatform {
     pluginConfiguration {
+        // Marketplace "What's New": this version's section of the repo's CHANGELOG.md as HTML.
+        val version = project.version.toString()
+        changeNotes = providers.fileContents(layout.projectDirectory.file("../../CHANGELOG.md")).asText.map { md ->
+            val section = md.substringAfter("\n## $version ", "").substringAfter('\n').substringBefore("\n## ")
+            val html = { s: String ->
+                s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                    .replace(Regex("\\[([^]]+)]\\([^)]+\\)"), "$1")
+                    .replace(Regex("`([^`]+)`"), "<code>$1</code>")
+            }
+            // Blocks: "- " starts a list item, a blank line ends a paragraph, other lines continue the block.
+            val blocks = mutableListOf<String>()
+            for (line in section.lines()) when {
+                line.startsWith("- ") -> blocks += line
+                line.isBlank() -> blocks += ""
+                blocks.isEmpty() || blocks.last().isEmpty() -> blocks += line.trim()
+                else -> blocks[blocks.lastIndex] += " " + line.trim()
+            }
+            blocks.filter { it.isNotEmpty() }.joinToString("\n") {
+                if (it.startsWith("- ")) "<li>${html(it.drop(2))}</li>" else "<p>${html(it)}</p>"
+            }.replace(Regex("(<li>.*</li>\n?)+")) { "<ul>\n${it.value.trimEnd()}\n</ul>\n" }.trim()
+        }
         ideaVersion {
             sinceBuild = "261.26222"
             untilBuild = provider { null }

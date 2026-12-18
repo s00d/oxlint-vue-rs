@@ -1,11 +1,34 @@
 <idea-plugin>
     <id>oxlint-vue-rs</id>
     <name>Oxlint Vue</name>
-    <vendor>oxlint-vue-rs</vendor>
+    <vendor url="https://github.com/s00d/oxlint-vue-rs">s00d</vendor>
     <description><![CDATA[
-        <p>Problems and quick fixes from <b>oxlint-vue-rs</b> (Vue template rules, <code>--lsp</code>) in <code>.vue</code> files,
-        <b>oxlint</b> diagnostics and code actions, and <b>oxfmt</b> formatting, through the project's
-        <code>node_modules</code>. Settings: <i>Languages &amp; Frameworks | Oxlint Vue</i>.</p>
+<p><b>Vue linting at Rust speed</b>: the 210 <a href="https://eslint.vuejs.org/">eslint-plugin-vue</a> rules oxlint
+does not have (<code>&lt;template&gt;</code> rules included), plus <b>oxlint</b> and <b>oxfmt</b>, in one plugin.</p>
+
+<h3>Features</h3>
+<ul>
+  <li><b>Problems as you type</b> in <code>.vue</code> files from
+    <a href="https://github.com/s00d/oxlint-vue-rs">oxlint-vue-rs</a>, a persistent language server.</li>
+  <li><b>Quick fixes</b> (Alt+Enter): the rule's fix, each suggestion, and <i>Fix all vue-rs problems</i>.</li>
+  <li><b>oxlint</b> diagnostics and code actions for js, ts, jsx, tsx, vue, svelte and astro.</li>
+  <li><b>oxfmt</b> formatting for js, ts, json, css, md, yaml, html, vue and more.</li>
+  <li>Reads your <code>.oxlintrc.json</code> and re-lints when it changes.</li>
+  <li>Each engine can be turned off; binaries are found in the project's <code>node_modules</code>.</li>
+  <li>A <i>Status</i> block in the settings says what is installed and what to install if something is missing.</li>
+</ul>
+
+<h3>Setup</h3>
+<ol>
+  <li>Install the linter in your project: <code>npm i -D oxlint-vue-rs</code>
+    (optional: <code>npm i -D oxlint oxfmt</code>).</li>
+  <li>Open a <code>.vue</code> file. Settings: <i>Languages &amp; Frameworks | Oxlint Vue</i>.</li>
+</ol>
+<p>Use it instead of the separate oxc plugin: the vue-rs server does not run oxlint, so problems are not reported twice.</p>
+
+<p><a href="https://github.com/s00d/oxlint-vue-rs">GitHub</a> ·
+<a href="https://github.com/s00d/oxlint-vue-rs/blob/main/docs/rules.md">Rules</a> ·
+<a href="https://github.com/s00d/oxlint-vue-rs/issues">Issues</a></p>
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>

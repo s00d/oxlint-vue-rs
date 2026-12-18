@@ -9,6 +9,13 @@ import type { Failure } from '../src/lsp'
 import { locate } from '../src/locate'
 import { activate, applyAll, restarted, revert, setting, waitDiagnostics } from './util'
 
+/** `node` on PATH, as the extension finds it when oxlintVueRs.nodePath is empty. */
+const pathNode = () =>
+  (process.env.PATH ?? '')
+    .split(path.delimiter)
+    .map((d) => path.join(d, process.platform === 'win32' ? 'node.exe' : 'node'))
+    .find((p) => fs.existsSync(p))
+
 suite('oxlint and oxfmt engines', () => {
   const folder = () => vscode.workspace.workspaceFolders![0].uri.fsPath
   // Shown, not just opened: oxlint uses pull diagnostics, which VS Code requests for visible documents.
@@ -65,7 +72,7 @@ suite('oxlint and oxfmt engines', () => {
     assert.deepStrictEqual(api.restarts, { ...before, oxfmt: before.oxfmt + 2 })
   })
 
-  test('oxlint from a node_modules/.bin path with a space: its JS run by VS Code\'s Node (no shell, no node on PATH needed)', async () => {
+  test('oxlint from a node_modules/.bin path with a space: its JS run by node from PATH (no shell)', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fixture ox '))
     try {
       fs.cpSync(path.join(folder(), 'node_modules'), path.join(dir, 'node_modules'), { recursive: true })
@@ -76,7 +83,8 @@ suite('oxlint and oxfmt engines', () => {
       const doc = await open('lint.ts')
       await setting('oxlint.path', shim)
       assert.deepStrictEqual(api.commands('oxlint'), [
-        { command: process.execPath, args: [fs.realpathSync(path.join(dir, 'node_modules', 'oxlint', 'bin', 'oxlint'))], env: { ELECTRON_RUN_AS_NODE: '1' } },
+        // node from PATH, not VS Code's Electron: Electron cannot load oxlint's jsPlugins.
+        { command: pathNode(), args: [fs.realpathSync(path.join(dir, 'node_modules', 'oxlint', 'bin', 'oxlint'))] },
       ])
       await waitDiagnostics(doc.uri, hasDebugger)
     } finally {
@@ -99,6 +107,12 @@ suite('oxlint and oxfmt engines', () => {
     } finally {
       await nodePath(undefined)
     }
+  })
+
+  test('jsPlugins in .oxlintrc.json load (oxlint runs on node from PATH, not Electron)', async () => {
+    // The fixture's .oxlintrc.json loads js-plugin.mjs; Electron as Node fails to build that config.
+    const doc = await open('lint.ts')
+    await waitDiagnostics(doc.uri, (d) => d.some((x) => x.message.includes('from a js plugin')))
   })
 
   /** Failures and notifications (errors, warnings) while vueRs.path is `bad`, until it is reset. */

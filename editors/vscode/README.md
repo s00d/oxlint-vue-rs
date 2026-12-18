@@ -12,6 +12,12 @@ Each engine turns on by itself when its binary is found in the project (`node_mo
 off. With this extension the separate oxc extension is not needed (do not run both: you would get every oxlint
 problem twice).
 
+![Problems and hover](https://raw.githubusercontent.com/s00d/oxlint-vue-rs/main/editors/vscode/images/1-problems.png)
+
+![Quick fix](https://raw.githubusercontent.com/s00d/oxlint-vue-rs/main/editors/vscode/images/2-quick-fix.png)
+
+![Status: what is installed and running](https://raw.githubusercontent.com/s00d/oxlint-vue-rs/main/editors/vscode/images/3-status.png)
+
 ## Fix and format on save
 
 `source.fixAll.oxlint-vue-rs` applies every vue-rs fix as `oxlint-vue-rs --fix` does (until stable), as one undoable
@@ -36,7 +42,7 @@ edit; it also runs from the **Fix All** command (`editor.action.fixAll`) and the
 | `oxlintVueRs.oxlint.path` | | a native executable or a JS file (run with Node); empty: `node_modules/oxlint` in the folder or above, up to the repository root (`.git`/`.hg`) |
 | `oxlintVueRs.oxfmt.enable` | `auto` | |
 | `oxlintVueRs.oxfmt.path` | | as `oxlint.path`, for `node_modules/oxfmt` |
-| `oxlintVueRs.nodePath` | | Node for oxlint/oxfmt; empty: VS Code's own. A real `node` / `node.exe` (a name on `PATH` or a path), not a `.cmd` shim |
+| `oxlintVueRs.nodePath` | | Node for oxlint/oxfmt; empty: `node` on `PATH`, else VS Code's own (it cannot load `jsPlugins`). A real `node` / `node.exe` (a name on `PATH` or a path), not a `.cmd` shim |
 
 A `*.path` may be a native executable, a JS file, or the project's `node_modules/.bin/<name>` (a symlink or a
 `.cmd`/`.ps1`/sh shim): that is mapped to what it runs (the platform binary of oxlint-vue-rs, the JS file of
