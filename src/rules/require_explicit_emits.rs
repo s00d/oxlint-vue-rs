@@ -1,5 +1,6 @@
 //! vue/require-explicit-emits
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use oxc::ast::AstKind;
@@ -12,7 +13,7 @@ use crate::utils::casing::capitalize;
 use crate::utils::js;
 use crate::utils::tokens;
 use crate::utils::tpl_analysis::{
-    TemplateDefine, callee_ident, emit_setup, innermost_vue, member_call_object, name_param,
+    TemplateDefine, callee_ident, emit_setup, VueScopes, member_call_object, name_param,
     template_calls, template_define,
 };
 use crate::utils::tpl_misc::is_this;
@@ -45,16 +46,56 @@ struct Decl<'a> {
     props: Vec<ComponentProp<'a>>,
     /// `None` = `<script setup>` (Program).
     obj: Option<&'a ObjectExpression<'a>>,
+    /// The names of `emits` and `props`, built on first use (a scan of them per emit call is
+    /// quadratic).
+    names: OnceCell<(Names, Names)>,
+}
+
+/// Declared names: `name()` of each; a declaration without one matches every name.
+#[derive(Default)]
+struct Names {
+    unnamed: bool,
+    set: HashSet<String>,
+}
+
+impl Names {
+    fn of(names: impl Iterator<Item = Option<String>>) -> Self {
+        let mut out = Names::default();
+        for n in names {
+            match n {
+                Some(n) => {
+                    out.set.insert(n);
+                }
+                None => out.unnamed = true,
+            }
+        }
+        out
+    }
+    fn matches(&self, name: &str) -> bool {
+        self.unnamed || self.set.contains(name)
+    }
+}
+
+impl Decl<'_> {
+    fn names(&self) -> &(Names, Names) {
+        self.names.get_or_init(|| {
+            (
+                Names::of(self.emits.iter().map(ComponentEmit::name)),
+                Names::of(self.props.iter().map(ComponentProp::name)),
+            )
+        })
+    }
 }
 
 impl RequireExplicitEmits {
     fn verify(&self, ctx: &mut Ctx, d: &Decl, models: &HashSet<String>, name: &str, span: Span) {
-        if models.contains(name) || d.emits.iter().any(|e| e.name().is_none_or(|n| n == name)) {
+        let (emits, props) = d.names();
+        if models.contains(name) || emits.matches(name) {
             return;
         }
         if self.allow_props {
             let key = format!("on{}", capitalize(name));
-            if d.props.iter().any(|p| p.name().is_none_or(|n| n == key)) {
+            if props.matches(&key) {
                 return;
             }
         }
@@ -177,6 +218,7 @@ impl Rule for RequireExplicitEmits {
                             emits: vc::emits_from_define_emits(file, m.call),
                             props: Vec::new(),
                             obj: None,
+                            names: OnceCell::new(),
                         },
                     ));
                 }
@@ -205,12 +247,14 @@ impl Rule for RequireExplicitEmits {
                     emits: vc::emits_from_options(o.obj),
                     props: if self.allow_props { vc::props_from_options(o.obj) } else { Vec::new() },
                     obj: Some(o.obj),
+                    names: OnceCell::new(),
                 },
             );
         }
 
         if let Some(sem) = file.semantic {
             let vue_ids: HashSet<NodeId> = decls.keys().copied().collect();
+            let scopes = VueScopes::new(sem, &vue_ids);
             for n in sem.nodes().iter() {
                 let AstKind::CallExpression(call) = n.kind() else {
                     continue;
@@ -225,7 +269,7 @@ impl Rule for RequireExplicitEmits {
                     let c = setup.program.as_ref().filter(|(s, _)| call.span.start >= *s);
                     self.check_script(ctx, sem, call, c.map(|(_, c)| c), d, &models, &name, span);
                 }
-                if let Some(v) = innermost_vue(sem, &vue_ids, n.id()) {
+                if let Some(v) = scopes.innermost(n.id()) {
                     let d = &decls[&v];
                     self.check_script(ctx, sem, call, setup.vue.get(&v), d, &models, &name, span);
                 }
@@ -234,7 +278,7 @@ impl Rule for RequireExplicitEmits {
 
         // Template.
         let Some(doc) = file.doc.as_ref() else { return };
-        let empty = Decl { emits: Vec::new(), props: setup_props, obj: None };
+        let empty = Decl { emits: Vec::new(), props: setup_props, obj: None, names: OnceCell::new() };
         let define = template_define(file, &objs, |o| decls.contains_key(&o.node_id()));
         let d = match &define {
             None => return,

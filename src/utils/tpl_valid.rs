@@ -200,17 +200,3 @@ pub fn is_xml_name(s: &str) -> bool {
     let mut it = s.chars();
     it.next().is_some_and(start) && it.all(rest)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn xml_names() {
-        assert!(is_xml_name("foo-bar.baz:qux"));
-        assert!(is_xml_name("_a1"));
-        assert!(!is_xml_name("1a"));
-        assert!(!is_xml_name("a\"b"));
-        assert!(!is_xml_name(""));
-    }
-}

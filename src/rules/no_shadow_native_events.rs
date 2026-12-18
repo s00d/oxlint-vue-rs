@@ -9,7 +9,7 @@ use oxc::span::Span;
 use crate::rule::{Ctx, Rule, RuleOptions, fmt_msg};
 use crate::utils::template::DOM_EVENTS;
 use crate::utils::tpl_analysis::{
-    TemplateDefine, callee_ident, emit_setup, innermost_vue, member_call_object, name_param,
+    TemplateDefine, callee_ident, emit_setup, VueScopes, member_call_object, name_param,
     template_calls, template_define,
 };
 use crate::utils::tpl_misc::is_this;
@@ -61,6 +61,7 @@ impl Rule for NoShadowNativeEvents {
         }
         if let Some(sem) = file.semantic {
             let vue_ids: HashSet<NodeId> = objs.iter().map(|o| o.node_id()).collect();
+            let scopes = VueScopes::new(sem, &vue_ids);
             for n in sem.nodes().iter() {
                 let AstKind::CallExpression(call) = n.kind() else {
                     continue;
@@ -78,7 +79,7 @@ impl Rule for NoShadowNativeEvents {
                         verify(ctx, &name, span);
                     }
                 }
-                if let Some(v) = innermost_vue(sem, &vue_ids, n.id()) {
+                if let Some(v) = scopes.innermost(n.id()) {
                     if setup.vue.get(&v).is_some_and(|c| c.matches(call)) {
                         verify(ctx, &name, span);
                     }

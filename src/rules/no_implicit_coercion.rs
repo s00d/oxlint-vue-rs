@@ -15,7 +15,11 @@ pub fn create(opts: &RuleOptions) -> Option<Box<dyn Rule>> {
     let allow = o
         .get("allow")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default();
     Some(Box::new(NoImplicitCoercion {
         boolean: flag("boolean", true),
@@ -76,11 +80,36 @@ fn is_empty_string(e: &Expression) -> bool {
     match skip_parens(e) {
         Expression::StringLiteral(s) => s.value.is_empty(),
         Expression::TemplateLiteral(t) => {
-            t.quasis.len() == 1 && t.quasis[0].value.cooked.as_ref().is_some_and(|c| c.is_empty())
+            t.quasis.len() == 1
+                && t.quasis[0]
+                    .value
+                    .cooked
+                    .as_ref()
+                    .is_some_and(|c| c.is_empty())
         }
         _ => false,
     }
 }
+
+/// Longest recommendation shown whole in a message.
+const SHOWN: usize = 60;
+
+/// The recommendation as the message shows it: past [`SHOWN`] characters, its first ones and `…`
+/// (a deliberate deviation from ESLint, which shows it whole: nested `!!!…` would make the output
+/// quadratic). The fix keeps the whole text.
+fn shorten(rec: &[&str]) -> String {
+    let mut chars = rec.iter().flat_map(|p| p.chars());
+    let mut shown: String = chars.by_ref().take(SHOWN).collect();
+    if chars.next().is_some() {
+        shown.pop();
+        shown.push('…');
+    }
+    shown
+}
+
+/// Fix text bytes built (the test that none is built past the fix budget).
+#[cfg(test)]
+static FIX_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
@@ -95,36 +124,50 @@ struct V<'r, 'c, 'f, 'a> {
     tagged: Vec<Span>,
 }
 
-impl V<'_, '_, '_, '_> {
-    fn text(&self, e: &Expression) -> String {
+impl<'a> V<'_, '_, '_, 'a> {
+    /// `getOperandText`: the operand's text, a sequence in parentheses.
+    fn text(&self, e: &Expression) -> [&'a str; 3] {
         let e = skip_parens(e);
         let t = self.ctx.slice(e.span());
         if matches!(e, Expression::SequenceExpression(_)) {
-            format!("({t})")
+            ["(", t, ")"]
         } else {
-            t.to_string()
+            ["", t, ""]
         }
     }
-    fn report(&mut self, span: Span, rec: String, suggest: bool, fix: bool) {
+    /// Report the recommendation `rec` (its parts, joined): the fix text is built only while
+    /// the file's fix budget has room for it (nested `!!!…` each carry their whole subtree).
+    fn report(&mut self, span: Span, rec: &[&str], suggest: bool, fix: bool) {
+        let shown = shorten(rec);
+        let msg = format!("Unexpected implicit coercion encountered. Use `{shown}` instead.");
+        let desc = (!fix && suggest).then(|| format!("Use `{shown}` instead."));
         // ponytail: `canTokensBeAdjacent` approximated by identifier-character adjacency.
-        let mut text = rec.clone();
-        if let Some(prev) = token_before(self.tokens, span.start)
-            && prev.span.end == span.start
-            && prev.value.chars().last().is_some_and(is_ident_char)
-            && rec.chars().next().is_some_and(is_ident_char)
-        {
-            text = format!(" {rec}");
+        let space = token_before(self.tokens, span.start).is_some_and(|prev| {
+            prev.span.end == span.start
+                && prev.value.chars().last().is_some_and(is_ident_char)
+                && rec
+                    .iter()
+                    .flat_map(|p| p.chars())
+                    .next()
+                    .is_some_and(is_ident_char)
+        });
+        let len = usize::from(space) + rec.iter().map(|p| p.len()).sum::<usize>();
+        if !(fix || suggest) || !self.ctx.fix_room(len) {
+            self.ctx
+                .push(span, Some("implicitCoercion"), msg, None, Vec::new());
+            return;
         }
+        let text = format!("{}{}", if space { " " } else { "" }, rec.concat());
+        #[cfg(test)]
+        FIX_BYTES.fetch_add(text.len(), std::sync::atomic::Ordering::Relaxed);
         let edit = Fix::replace(span, text);
-        let msg = format!("Unexpected implicit coercion encountered. Use `{rec}` instead.");
-        let sugg = if !fix && suggest {
-            vec![Suggestion {
+        let sugg = match desc {
+            Some(desc) => vec![Suggestion {
                 message_id: Some("useRecommendation"),
-                desc: format!("Use `{rec}` instead."),
+                desc,
                 fix: edit.clone(),
-            }]
-        } else {
-            Vec::new()
+            }],
+            None => Vec::new(),
         };
         self.ctx.push(
             span,
@@ -151,8 +194,8 @@ impl<'b> Visit<'b> for V<'_, '_, '_, '_> {
             && u.operator == UnaryOperator::LogicalNot
             && let Some(i) = inner_unary.filter(|i| i.operator == UnaryOperator::LogicalNot)
         {
-            let rec = format!("Boolean({})", self.text(&i.argument));
-            self.report(u.span, rec, true, true);
+            let [l, t, r] = self.text(&i.argument);
+            self.report(u.span, &["Boolean(", l, t, r, ")"], true, true);
         }
         if !r.allowed("~") && r.boolean && u.operator == UnaryOperator::BitwiseNot {
             let (call, chain) = match arg {
@@ -171,14 +214,14 @@ impl<'b> Visit<'b> for V<'_, '_, '_, '_> {
             });
             if index_of {
                 let cmp = if chain { ">= 0" } else { "!== -1" };
-                let rec = format!("{} {cmp}", self.ctx.slice(arg.span()));
-                self.report(u.span, rec, false, false);
+                let t = self.ctx.slice(arg.span());
+                self.report(u.span, &[t, " ", cmp], false, false);
             }
         }
         if !r.allowed("+") && r.number && u.operator == UnaryOperator::UnaryPlus && !is_numeric(arg)
         {
-            let rec = format!("Number({})", self.text(arg));
-            self.report(u.span, rec, true, false);
+            let [l, t, r] = self.text(arg);
+            self.report(u.span, &["Number(", l, t, r, ")"], true, false);
         }
         if !r.allowed("- -")
             && r.number
@@ -186,8 +229,8 @@ impl<'b> Visit<'b> for V<'_, '_, '_, '_> {
             && let Some(i) = inner_unary.filter(|i| i.operator == UnaryOperator::UnaryNegation)
             && !is_numeric(&i.argument)
         {
-            let rec = format!("Number({})", self.text(&i.argument));
-            self.report(u.span, rec, true, false);
+            let [l, t, r] = self.text(&i.argument);
+            self.report(u.span, &["Number(", l, t, r, ")"], true, false);
         }
     }
 
@@ -214,8 +257,8 @@ impl<'b> Visit<'b> for V<'_, '_, '_, '_> {
                 None
             };
             if let Some(o) = operand {
-                let rec = format!("Number({})", self.text(o));
-                self.report(b.span, rec, true, false);
+                let [l, t, r] = self.text(o);
+                self.report(b.span, &["Number(", l, t, r, ")"], true, false);
             }
         }
         if !r.allowed("-")
@@ -224,8 +267,8 @@ impl<'b> Visit<'b> for V<'_, '_, '_, '_> {
             && is_number_lit(&b.right, Some(0.0))
             && !is_numeric(&b.left)
         {
-            let rec = format!("Number({})", self.text(&b.left));
-            self.report(b.span, rec, true, false);
+            let [l, t, r] = self.text(&b.left);
+            self.report(b.span, &["Number(", l, t, r, ")"], true, false);
         }
         if !r.allowed("+")
             && r.string
@@ -233,9 +276,13 @@ impl<'b> Visit<'b> for V<'_, '_, '_, '_> {
             && ((is_empty_string(&b.left) && !is_string_type(&b.right))
                 || (is_empty_string(&b.right) && !is_string_type(&b.left)))
         {
-            let o = if is_empty_string(&b.left) { &b.right } else { &b.left };
-            let rec = format!("String({})", self.text(o));
-            self.report(b.span, rec, true, false);
+            let o = if is_empty_string(&b.left) {
+                &b.right
+            } else {
+                &b.left
+            };
+            let [l, t, r] = self.text(o);
+            self.report(b.span, &["String(", l, t, r, ")"], true, false);
         }
     }
 
@@ -248,8 +295,7 @@ impl<'b> Visit<'b> for V<'_, '_, '_, '_> {
             && is_empty_string(&a.right)
         {
             let code = self.ctx.slice(a.left.span());
-            let rec = format!("{code} = String({code})");
-            self.report(a.span, rec, true, false);
+            self.report(a.span, &[code, " = String(", code, ")"], true, false);
         }
     }
 
@@ -263,12 +309,18 @@ impl<'b> Visit<'b> for V<'_, '_, '_, '_> {
         if !self.rule.template || self.tagged.contains(&t.span) || t.expressions.len() != 1 {
             return;
         }
-        let empty = |i: usize| t.quasis[i].value.cooked.as_ref().is_some_and(|c| c.is_empty());
+        let empty = |i: usize| {
+            t.quasis[i]
+                .value
+                .cooked
+                .as_ref()
+                .is_some_and(|c| c.is_empty())
+        };
         if !empty(0) || !empty(1) || is_string_type(&t.expressions[0]) {
             return;
         }
-        let rec = format!("String({})", self.text(&t.expressions[0]));
-        self.report(t.span, rec, true, false);
+        let [l, t2, r] = self.text(&t.expressions[0]);
+        self.report(t.span, &["String(", l, t2, r, ")"], true, false);
     }
 }
 
@@ -284,5 +336,47 @@ impl Rule for NoImplicitCoercion {
             };
             visit_root(&mut v, root.expr);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
+
+    use crate::config::Config;
+    use crate::{FIX_TEXT_BUDGET, FixMode, Severity};
+
+    /// Given a template of 9000 nested `!` (every `!!` pair a report whose fix holds the whole
+    /// inner text: ~40 MB in all)
+    /// When `no-implicit-coercion` runs
+    /// Then it builds no more fix text than the file's fix budget keeps.
+    #[test]
+    fn no_fix_text_is_built_past_the_budget() {
+        let (cfg, path) = (Config::default(), Path::new("/p/a.vue"));
+        let plan = crate::plan(
+            &cfg,
+            path,
+            &[("no-implicit-coercion".into(), Some(Severity::Error))],
+        );
+        let src = format!(
+            "<template><p>{{{{ {}a }}}}</p></template>\n",
+            "!".repeat(9000)
+        );
+        super::FIX_BYTES.store(0, Ordering::Relaxed);
+        // The linter recurses per level: the worker stack, as the CLI's.
+        let l = std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .stack_size(1 << 30)
+                .spawn_scoped(s, || {
+                    crate::lint_text(&src, path, &cfg, &plan, false, FixMode::Off)
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        });
+        assert!(l.fixes_omitted && l.diags.len() == 8999);
+        let built = super::FIX_BYTES.load(Ordering::Relaxed);
+        assert!(built <= FIX_TEXT_BUDGET, "{built} bytes built");
     }
 }

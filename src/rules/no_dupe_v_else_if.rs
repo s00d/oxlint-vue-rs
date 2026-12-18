@@ -5,7 +5,7 @@ use oxc::ast::ast::{Expression, LogicalOperator};
 use crate::ast::Document;
 use crate::rule::{Ctx, Rule, RuleOptions};
 use crate::utils::js::skip_parens;
-use crate::utils::template::{directive_expression, sibling_elements};
+use crate::utils::template::{directive_expression, prev_sibling};
 use crate::utils::tpl_valid::{body_directives, equal_tokens, expr_span, same_type};
 
 fn split<'b, 'a>(op: LogicalOperator, e: &'b Expression<'a>, out: &mut Vec<&'b Expression<'a>>) {
@@ -79,11 +79,10 @@ impl Rule for NoDupeVElseIf {
             conditions.push(test);
             let mut list: Vec<OrOperands> = conditions.into_iter().map(build).collect();
 
-            let sib = sibling_elements(doc, e);
-            let Some(pos) = sib.iter().position(|s| s.id == e.id) else {
-                continue;
-            };
-            'chain: for cur in sib[..pos].iter().rev() {
+            // The previous siblings, nearest first (one step each, not a sibling list per branch).
+            let mut prev = prev_sibling(doc, e);
+            'chain: while let Some(cur) = prev {
+                prev = prev_sibling(doc, cur);
                 let vif = cur.directive("if", None);
                 let Some(dir) = vif.or_else(|| cur.directive("else-if", None)) else {
                     break;

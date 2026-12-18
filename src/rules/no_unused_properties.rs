@@ -14,7 +14,7 @@ use crate::utils::property_references::{
     Extractor, HasOpts, NodeRef, Refs, merge, store_helper_names, vue_param_functions, watch_handler_values, FnRef,
 };
 use crate::utils::tokens;
-use crate::utils::tpl_analysis::{innermost_vue, style_var_paths};
+use crate::utils::tpl_analysis::{VueScopes, style_var_paths};
 use crate::utils::tpl_misc::body_attributes;
 use crate::utils::vue_component::{self as vc, ComponentProp, MacroKind};
 
@@ -235,6 +235,7 @@ impl Rule for NoUnusedProperties {
             .collect();
         if let Some(sem) = sem {
             let vue_ids: HashSet<NodeId> = objs.iter().map(|o| o.node_id()).collect();
+            let scopes = VueScopes::new(sem, &vue_ids);
             // Per-object setup: watchers / exposes / properties, function params.
             let mut param_fns: HashMap<u32, (NodeId, FnRef, bool)> = HashMap::new();
             let mut setup_fns: HashMap<u32, NodeId> = HashMap::new();
@@ -278,7 +279,7 @@ impl Rule for NoUnusedProperties {
                         }
                     }
                     AstKind::CallExpression(call) => {
-                        if let Some(v) = innermost_vue(sem, &vue_ids, n.id()) {
+                        if let Some(v) = scopes.innermost(n.id()) {
                             let names = store_helper_names(call, true);
                             if !names.is_empty() {
                                 let k = get(v, &mut order);
@@ -292,7 +293,7 @@ impl Rule for NoUnusedProperties {
                     AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => {
                         let start = n.kind().span().start;
                         if let Some((v, f, _)) = param_fns.get(&start)
-                            && innermost_vue(sem, &vue_ids, n.id()) == Some(*v)
+                            && scopes.innermost(n.id()) == Some(*v)
                         {
                             let r = ex.extract_from_function_param(*f, 0);
                             let k = get(*v, &mut order);
@@ -326,7 +327,7 @@ impl Rule for NoUnusedProperties {
                         if !is_t {
                             continue;
                         }
-                        if let Some(v) = innermost_vue(sem, &vue_ids, n.id()) {
+                        if let Some(v) = scopes.innermost(n.id()) {
                             let r = ex.extract_from_expression(NodeRef::Script(n.id()), false);
                             let k = get(v, &mut order);
                             containers.entry(k).or_default().refs.push(r);

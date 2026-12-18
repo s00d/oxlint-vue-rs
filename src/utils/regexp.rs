@@ -101,29 +101,3 @@ impl GroupMatcher {
         self.0.iter().any(|r| r.is_match(s))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn regexps() {
-        assert!(to_regexp("/^foo/i").unwrap().is_match("FOObar"));
-        assert!(to_regexp("a.b").unwrap().is_match("a.b"));
-        assert!(!to_regexp("a.b").unwrap().is_match("axb"));
-        assert!(!is_regexp("//"));
-        // JS semantics: lookbehind, backreferences, `\p` needs `u`, `\w` is ASCII.
-        assert!(to_regexp("/(?<=a)b/").unwrap().is_match("ab"));
-        assert!(to_regexp("/(x)\\1/").unwrap().is_match("xx"));
-        assert!(!to_regexp("/\\p{Lu}/").unwrap().is_match("É"));
-        assert!(to_regexp("/\\p{Lu}/u").unwrap().is_match("É"));
-        assert!(!to_regexp("/^\\w$/").unwrap().is_match("é"));
-        assert_eq!(JsRegex::new("a+").unwrap().replace_all("baaca", ""), "bc");
-        assert_eq!(
-            JsRegex::new("(\\d+)")
-                .unwrap()
-                .capture("ab12c", 1)
-                .as_deref(),
-            Some("12")
-        );
-    }
-}

@@ -152,9 +152,8 @@ pub fn sibling_elements<'d>(doc: &'d Document, e: &Element) -> Vec<&'d Element> 
 
 /// `utils.prevSibling(node)`: previous sibling *element* (text/mustache ignored).
 pub fn prev_sibling<'d>(doc: &'d Document, e: &Element) -> Option<&'d Element> {
-    let sib = sibling_elements(doc, e);
-    let i = sib.iter().position(|s| s.id == e.id)?;
-    i.checked_sub(1).map(|j| sib[j])
+    let prev = doc.prev_element.get(e.id.0 as usize).copied().flatten()?;
+    Some(doc.element(prev))
 }
 
 /// `utils.prevElementHasIf(node)`.

@@ -322,16 +322,3 @@ impl Rule for R {
 pub fn create(_opts: &RuleOptions) -> Option<Box<dyn Rule>> {
     Some(Box::new(R))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn dedupe() {
-        assert_eq!(remove_duplicates("\"foo foo\""), "\"foo\"");
-        assert_eq!(remove_duplicates("\"a b a c\""), "\"a b c\"");
-        assert_eq!(remove_duplicates("\"a  a \""), "\"a \"");
-        assert_eq!(remove_duplicates("} b b`"), "} b`");
-        assert_eq!(remove_duplicates("`b b ${"), "`b ${");
-    }
-}

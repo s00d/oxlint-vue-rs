@@ -13,8 +13,16 @@ struct ValidVMemo;
 impl Rule for ValidVMemo {
     fn run(&self, ctx: &mut Ctx) {
         let Some(doc) = ctx.doc() else { return };
+        // Element id → an ancestor has `v-for` (elements come parents first; a walk up the
+        // ancestors per `v-memo` is quadratic on nesting).
+        let mut under_for = vec![false; doc.elements.len()];
+        for e in &doc.elements {
+            under_for[e.id.0 as usize] = e.parent.is_some_and(|p| {
+                under_for[p.0 as usize] || doc.element(p).has_directive("for")
+            });
+        }
         for (e, _, a, k) in body_directives(doc, "memo") {
-            if doc.ancestors(e.id).any(|p| p.has_directive("for")) {
+            if under_for[e.id.0 as usize] {
                 ctx.report(k.span, "'v-memo' directive does not work inside 'v-for'.");
             }
             check_simple(ctx, doc, a, k, ValueRule::Required);

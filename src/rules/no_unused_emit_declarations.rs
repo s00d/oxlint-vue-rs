@@ -10,7 +10,7 @@ use oxc::span::Span;
 use crate::rule::{Ctx, Rule, RuleOptions, fmt_msg};
 use crate::utils::js;
 use crate::utils::tpl_analysis::{
-    EmitCtx, callee_ident, chain_member, emit_setup, innermost_vue, member_call_object,
+    EmitCtx, callee_ident, chain_member, emit_setup, VueScopes, member_call_object,
     name_param, template_calls,
 };
 use crate::utils::tpl_misc::is_this;
@@ -135,6 +135,7 @@ impl Rule for NoUnusedEmitDeclarations {
         if let Some(sem) = file.semantic {
             let objs = vc::vue_objects(file);
             let vue_ids: HashSet<NodeId> = objs.iter().map(|o| o.node_id()).collect();
+            let scopes = VueScopes::new(sem, &vue_ids);
             let macros: HashMap<Span, vc::Macro> =
                 vc::script_setup_macros(file).into_iter().map(|m| (m.call.span, m)).collect();
             for n in sem.nodes().iter() {
@@ -144,7 +145,7 @@ impl Rule for NoUnusedEmitDeclarations {
                     }
                     AstKind::CallExpression(call) => {
                         let in_setup = vc::in_script_setup(file, call.span);
-                        if let Some(v) = innermost_vue(sem, &vue_ids, n.id()) {
+                        if let Some(v) = scopes.innermost(n.id()) {
                             visit_call(&mut st, Some(sem), call, setup.vue.get(&v), param_at(call.span.start));
                         }
                         if in_setup {

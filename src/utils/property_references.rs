@@ -5,7 +5,7 @@
 //! nodes through per-container [`Nodes`] lists. `getNestNodes` is not ported (only
 //! `ref-object-references` uses it, and that has its own extraction).
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -80,7 +80,38 @@ pub enum PRef<'a> {
         nest: Nest,
     },
     ToRefs(Rc<PRef<'a>>),
-    Merge(Vec<Rc<PRef<'a>>>),
+    /// The parts, and their names indexed on first lookup (a `hasProperty` of each part per
+    /// property is quadratic on many references).
+    Merge(Vec<Rc<PRef<'a>>>, OnceCell<Box<MergeIndex>>),
+}
+
+/// What `hasProperty` answers from: a reference tree's leaves.
+#[derive(Default)]
+pub struct Summary {
+    /// An `Any` leaf: every name.
+    any: bool,
+    /// An unknown call (any; one that is external).
+    unknown: bool,
+    unknown_external: bool,
+    names: HashSet<String>,
+}
+
+impl Summary {
+    fn has(&self, name: &str, o: HasOpts) -> bool {
+        self.any
+            || (o.unknown_call_as_any && self.unknown)
+            || (o.external_call_as_any && self.unknown_external)
+            || self.names.contains(name)
+    }
+}
+
+/// [`PRef::Merge`]'s index.
+pub struct MergeIndex {
+    sum: Summary,
+    /// Name → the parts that have it, in order.
+    by_name: HashMap<String, Vec<usize>>,
+    /// The parts with an `Any` leaf (they have every name), in order.
+    any: Vec<usize>,
 }
 
 pub type Refs<'a> = Rc<PRef<'a>>;
@@ -90,7 +121,7 @@ pub fn merge<'a>(mut v: Vec<Refs<'a>>) -> Refs<'a> {
     match v.len() {
         0 => Rc::new(PRef::Never),
         1 => v.pop().unwrap(),
-        _ => Rc::new(PRef::Merge(v)),
+        _ => Rc::new(PRef::Merge(v, OnceCell::new())),
     }
 }
 
@@ -108,8 +139,58 @@ impl<'a> PRef<'a> {
             }
             PRef::Path(segs) => segs[0].0 == name,
             PRef::ToRefs(b) => b.has_property(name, o),
-            PRef::Merge(v) => v.iter().any(|r| r.has_property(name, o)),
+            PRef::Merge(v, idx) => Self::merge_index(v, idx).sum.has(name, o),
         }
+    }
+
+    /// Adds the leaves of this tree to `s`.
+    fn add_to(&self, s: &mut Summary) {
+        match self {
+            PRef::Any => s.any = true,
+            PRef::Never => {}
+            PRef::Member { name, .. } | PRef::NameLit { name, .. } | PRef::Name { name, .. } => {
+                s.names.insert(name.clone());
+            }
+            PRef::Object(props) => s.names.extend(props.iter().map(|(n, _)| n.clone())),
+            PRef::UnknownCall { external } => {
+                s.unknown = true;
+                s.unknown_external |= *external;
+            }
+            PRef::Path(segs) => {
+                s.names.insert(segs[0].0.clone());
+            }
+            PRef::ToRefs(b) => b.add_to(s),
+            PRef::Merge(v, idx) => {
+                let sum = &Self::merge_index(v, idx).sum;
+                s.any |= sum.any;
+                s.unknown |= sum.unknown;
+                s.unknown_external |= sum.unknown_external;
+                s.names.extend(sum.names.iter().cloned());
+            }
+        }
+    }
+
+    fn merge_index<'s>(v: &[Rc<PRef<'a>>], idx: &'s OnceCell<Box<MergeIndex>>) -> &'s MergeIndex {
+        idx.get_or_init(|| {
+            let mut sum = Summary::default();
+            let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+            let mut any = Vec::new();
+            for (i, r) in v.iter().enumerate() {
+                let mut part = Summary::default();
+                r.add_to(&mut part);
+                if part.any {
+                    any.push(i);
+                }
+                sum.any |= part.any;
+                sum.unknown |= part.unknown;
+                sum.unknown_external |= part.unknown_external;
+                for n in part.names {
+                    by_name.entry(n.clone()).or_default().push(i);
+                    sum.names.insert(n);
+                }
+            }
+            Box::new(MergeIndex { sum, by_name, any })
+        })
     }
 
     /// `allProperties()`: names in insertion order with their nodes.
@@ -128,17 +209,21 @@ impl<'a> PRef<'a> {
                 vec![(name.clone(), vec![*span])]
             }
             PRef::ToRefs(b) => b.all_properties(),
-            PRef::Merge(v) => {
+            PRef::Merge(v, _) => {
+                // Name → its entry and the nodes in it, by hash (a scan per name and per node is
+                // quadratic on many references).
                 let mut out: Vec<(String, Vec<Span>)> = Vec::new();
+                let mut at: HashMap<String, (usize, HashSet<Span>)> = HashMap::new();
                 for r in v {
                     for (n, nodes) in r.all_properties() {
-                        if let Some((_, e)) = out.iter_mut().find(|(k, _)| *k == n) {
+                        if let Some((i, seen)) = at.get_mut(&n) {
                             for s in nodes {
-                                if !e.contains(&s) {
-                                    e.push(s);
+                                if seen.insert(s) {
+                                    out[*i].1.push(s);
                                 }
                             }
                         } else {
+                            at.insert(n.clone(), (out.len(), nodes.iter().copied().collect()));
                             out.push((n, nodes));
                         }
                     }
@@ -191,12 +276,37 @@ impl<'a> PRef<'a> {
                 }
             }
             PRef::ToRefs(b) => b.get_nest(ex, name).get_nest(ex, "value"),
-            PRef::Merge(v) => merge(
-                v.iter()
-                    .filter(|r| r.has_property(name, HasOpts::default()))
-                    .map(|r| r.get_nest(ex, name))
-                    .collect(),
-            ),
+            PRef::Merge(v, idx) => {
+                // The parts that have `name` (by name or an `Any` leaf), in order.
+                let ix = Self::merge_index(v, idx);
+                let named = ix.by_name.get(name).map_or(&[][..], Vec::as_slice);
+                let (mut a, mut b) = (named.iter().peekable(), ix.any.iter().peekable());
+                let mut parts = Vec::new();
+                loop {
+                    let i = match (a.peek(), b.peek()) {
+                        (Some(&&x), Some(&&y)) if x == y => {
+                            a.next();
+                            b.next();
+                            x
+                        }
+                        (Some(&&x), Some(&&y)) if x < y => {
+                            a.next();
+                            x
+                        }
+                        (_, Some(&&y)) => {
+                            b.next();
+                            y
+                        }
+                        (Some(&&x), None) => {
+                            a.next();
+                            x
+                        }
+                        (None, None) => break,
+                    };
+                    parts.push(v[i].get_nest(ex, name));
+                }
+                merge(parts)
+            }
         }
     }
 }
@@ -218,6 +328,8 @@ pub struct Extractor<'f, 'a> {
     return_as_unreferenced: bool,
     functional_template: bool,
     tpl_nodes: RefCell<HashMap<u32, Rc<Nodes<'a>>>>,
+    /// Per container: identifier reference span → its first node index ([`Self::template_ident`]).
+    tpl_idents: RefCell<HashMap<u32, Rc<HashMap<Span, u32>>>>,
     cache_expr: RefCell<HashMap<NodeRef, Refs<'a>>>,
     cache_pat: RefCell<HashMap<usize, Refs<'a>>>,
     cache_fn: RefCell<HashMap<(u32, usize), Refs<'a>>>,
@@ -245,6 +357,7 @@ impl<'f, 'a> Extractor<'f, 'a> {
             return_as_unreferenced,
             functional_template,
             tpl_nodes: RefCell::default(),
+            tpl_idents: RefCell::default(),
             cache_expr: RefCell::default(),
             cache_pat: RefCell::default(),
             cache_fn: RefCell::default(),
@@ -262,11 +375,21 @@ impl<'f, 'a> Extractor<'f, 'a> {
 
     /// Node index of the template identifier reference at `span` in container `ci`.
     pub fn template_ident(&self, ci: u32, span: Span) -> Option<NodeRef> {
-        let n = self.nodes(ci);
-        n.kinds
-            .iter()
-            .position(|k| matches!(k, AstKind::IdentifierReference(id) if id.span == span))
-            .map(|i| NodeRef::Template(ci, i as u32))
+        let idents = self
+            .tpl_idents
+            .borrow_mut()
+            .entry(ci)
+            .or_insert_with(|| {
+                let mut m = HashMap::new();
+                for (i, k) in self.nodes(ci).kinds.iter().enumerate() {
+                    if let AstKind::IdentifierReference(id) = k {
+                        m.entry(id.span).or_insert(i as u32);
+                    }
+                }
+                Rc::new(m)
+            })
+            .clone();
+        idents.get(&span).map(|&i| NodeRef::Template(ci, i))
     }
 
     fn kind(&self, r: NodeRef) -> AstKind<'a> {

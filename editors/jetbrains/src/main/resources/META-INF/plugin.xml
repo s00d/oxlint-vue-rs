@@ -1,0 +1,26 @@
+<idea-plugin>
+    <id>oxlint-vue-rs</id>
+    <name>Oxlint Vue</name>
+    <vendor>oxlint-vue-rs</vendor>
+    <description><![CDATA[
+        <p>Problems and quick fixes from <b>oxlint-vue-rs</b> (Vue template rules, <code>--lsp</code>) in <code>.vue</code> files,
+        <b>oxlint</b> diagnostics and code actions, and <b>oxfmt</b> formatting, through the project's
+        <code>node_modules</code>. Settings: <i>Languages &amp; Frameworks | Oxlint Vue</i>.</p>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.lsp</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <projectConfigurable parentId="language" id="oxlint-vue-rs" displayName="Oxlint Vue"
+                             instance="oxlintvue.OxConfigurable"/>
+        <notificationGroup id="Oxlint Vue" displayType="BALLOON"/>
+        <platform.lsp.integrationProvider implementation="oxlintvue.VueRsProvider"/>
+        <platform.lsp.integrationProvider implementation="oxlintvue.OxlintProvider"/>
+        <platform.lsp.integrationProvider implementation="oxlintvue.OxfmtProvider"/>
+    </extensions>
+
+    <actions>
+        <action id="OxlintVue.Restart" class="oxlintvue.OxRestartAction" text="Restart Oxlint Vue Servers"/>
+    </actions>
+</idea-plugin>

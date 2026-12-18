@@ -80,21 +80,37 @@ impl Rule for R {
         };
         let mut first_consistent: HashMap<ElementId, Blank> = HashMap::new();
         let src = ctx.source();
+        // Element id → (its index in its parent's children, the latest start of an element
+        // before it there): the next sibling is looked for from that index, not from the first
+        // child (a scan per element is quadratic on many siblings).
+        let mut at: Vec<(usize, Option<u32>)> = vec![(0, None); doc.elements.len()];
+        for e in &doc.elements {
+            let mut before: Option<u32> = None;
+            for (i, c) in e.children.iter().enumerate() {
+                if let Child::Element(id) = c {
+                    at[id.0 as usize] = (i, before);
+                    let start = doc.element(*id).span.start;
+                    before = Some(before.map_or(start, |b| b.max(start)));
+                }
+            }
+        }
+        // Element id → it or an ancestor is a `<pre>` (elements come parents first).
+        let mut pre = vec![false; doc.elements.len()];
         for block in body_elements(doc) {
+            let in_pre = block.parent.is_some_and(|p| pre[p.0 as usize]);
+            pre[block.id.0 as usize] = in_pre || block.name == "pre";
             let Some(parent) = block.parent else { continue };
             // Whitespace inside `<pre>` is content: a blank line there changes the rendered text.
-            let mut anc = Some(parent);
-            let mut in_pre = false;
-            while let Some(id) = anc {
-                let e = doc.element(id);
-                in_pre |= e.name == "pre";
-                anc = e.parent;
-            }
             if in_pre {
                 continue;
             }
             let end_tag = block.end_tag.unwrap_or(block.start_tag.span);
-            let Some(sib) = doc.element(parent).children.iter().find_map(|c| match c {
+            let children = &doc.element(parent).children;
+            let (index, before) = at[block.id.0 as usize];
+            // The first other element child that starts after the block: none before it does
+            // (the usual case) → it is after it.
+            let from = if before.is_some_and(|b| b >= end_tag.end) { 0 } else { index };
+            let Some(sib) = children[from..].iter().find_map(|c| match c {
                 Child::Element(id)
                     if *id != block.id && doc.element(*id).span.start >= end_tag.end =>
                 {

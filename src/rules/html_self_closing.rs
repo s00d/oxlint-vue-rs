@@ -62,7 +62,11 @@ impl Rule for R {
             return;
         }
         let src = ctx.source();
+        // Element id → it or an ancestor is a `<pre>` (elements come parents first).
+        let mut in_pre = vec![false; doc.elements.len()];
         for e in body_elements(doc) {
+            let under_pre = e.parent.is_some_and(|p| in_pre[p.0 as usize]);
+            in_pre[e.id.0 as usize] = under_pre || e.name == "pre";
             if e.parent.is_none() {
                 continue;
             }
@@ -81,12 +85,7 @@ impl Rule for R {
                 // HTML whitespace only: Vue keeps U+00A0, U+3000, … as text (JS `trim()` drops them).
                 // In (an element inside) `<pre>` / `<textarea>` whitespace is content too.
                 let content = &src[st.span.end as usize..end as usize];
-                let mut pre = matches!(e.name.as_str(), "pre" | "textarea");
-                let mut up = e.parent;
-                while let Some(id) = up {
-                    pre |= doc.element(id).name == "pre";
-                    up = doc.element(id).parent;
-                }
+                let pre = under_pre || matches!(e.name.as_str(), "pre" | "textarea");
                 if (pre && content.is_empty())
                     || (!pre
                         && content

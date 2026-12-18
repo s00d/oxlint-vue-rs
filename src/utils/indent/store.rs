@@ -151,6 +151,14 @@ impl<'a> Store<'a> {
             .partition_point(|&c| (self.all[c as usize].start as i64) < loc)
     }
 
+    /// A comment in `[start, end]`: what `fwd(start, end, true)` yields one of (tokens and
+    /// comments do not overlap), without walking the tokens before it.
+    pub fn comment_within(&self, start: i64, end: i64) -> bool {
+        self.comments
+            .get(self.comment_search(start))
+            .is_some_and(|&c| end == -1 || self.all[c as usize].end as i64 <= end)
+    }
+
     /// Forward cursor over `[start, end]` (`-1` = unbounded).
     pub fn fwd(&self, start: i64, end: i64, comments: bool) -> Fwd<'_, 'a> {
         if comments {

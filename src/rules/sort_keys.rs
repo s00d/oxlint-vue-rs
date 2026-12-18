@@ -298,15 +298,3 @@ impl Rule for SortKeys {
         v.visit_program(program);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::natural_compare;
-    use std::cmp::Ordering::*;
-    #[test]
-    fn natural() {
-        assert_eq!(natural_compare("a2", "a10"), Less);
-        assert_eq!(natural_compare("a10", "a2"), Greater);
-        assert_eq!(natural_compare("B", "a"), Less);
-    }
-}

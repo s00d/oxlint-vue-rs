@@ -116,11 +116,10 @@ impl Rule for ObjectCurlySpacing {
                 }
                 _ => continue,
             };
-            let toks = e.tokens(r);
-            let open = toks.iter().copied().find(|&t| e.is_punct(t, "{"));
+            let open = e.first_f(r, |t| e.is_punct(t, "{"));
             let close = match e.get(n, F::TypeAnnotation) {
                 Some(ta) if ty == Ty::ObjectPattern => e.before(e.range(ta)),
-                _ => toks.iter().rev().copied().find(|&t| e.is_punct(t, "}")),
+                _ => e.last_f(r, |t| e.is_punct(t, "}")),
             };
             let (Some(open), Some(close)) = (open, close) else {
                 continue;

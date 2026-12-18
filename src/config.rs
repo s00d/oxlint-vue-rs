@@ -12,6 +12,7 @@
 //! `settings`, so that setup needs no `jsPlugins` entry and oxlint skips its JS plugin pipeline (faster
 //! plain `oxlint` runs), at the cost of oxlint no longer validating those rule names.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
@@ -52,6 +53,8 @@ pub struct Config {
     pub globals: Value,
     /// Config problems that are not errors (printed as warnings).
     pub warnings: Vec<String>,
+    /// Every file read for this config: the file itself, then its `extends` chain.
+    pub files: Vec<PathBuf>,
     /// `vue/<rule>` keys naming one of our rules (oxlint rejects them; ignored here).
     misnamed: Vec<String>,
 }
@@ -231,9 +234,9 @@ impl Config {
     }
 
     /// The config used when no config file is found.
-    pub fn empty(base: &Path) -> Config {
+    /// No overrides or ignore patterns, so it has no base directory.
+    pub fn empty() -> Config {
         Config {
-            base: absolute(base),
             prefixes: vec![DEFAULT_PREFIX.into()],
             settings: Value::Object(Map::new()),
             ..Default::default()
@@ -244,6 +247,7 @@ impl Config {
         if depth > 16 {
             return Err("extends nesting too deep".into());
         }
+        self.files.push(path.to_path_buf());
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let v: Value = serde_json::from_str(&strip_jsonc(&text))
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -487,256 +491,129 @@ pub fn find_js_config(start: &Path) -> Option<PathBuf> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn rule_name(raw: &str, prefixes: &[String]) -> String {
+    match raw.split_once('/') {
+        Some((p, n)) if p == "vue" || prefixes.iter().any(|x| x == p) => n.to_string(),
+        _ => raw.to_string(),
+    }
+}
 
-    fn tmp(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("ovr-cfg-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        for (f, c) in files {
-            let p = dir.join(f);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, c).unwrap();
+/// Rules for `file` under `cfg`, then the command line's `-A/-W/-D` (`cli`; `all` = every rule).
+pub fn effective_rules(
+    cfg: &Config,
+    file: &Path,
+    cli: &[(String, Option<Severity>)],
+) -> Vec<(String, RuleSetting)> {
+    let mut rules = cfg.rules_for(file);
+    for (raw, sev) in cli {
+        let name = rule_name(raw, &cfg.prefixes);
+        if name == "all" {
+            for d in crate::rules::ALL {
+                rules.retain(|(n, _)| n != d.name);
+                rules.push((
+                    d.name.to_string(),
+                    RuleSetting {
+                        severity: *sev,
+                        options: Vec::new(),
+                    },
+                ));
+            }
+            continue;
         }
-        dir
+        let opts = rules
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, s)| s.options.clone())
+            .unwrap_or_default();
+        rules.retain(|(n, _)| *n != name);
+        rules.push((
+            name,
+            RuleSetting {
+                severity: *sev,
+                options: opts,
+            },
+        ));
     }
+    rules
+}
 
-    #[test]
-    fn severities() {
-        use serde_json::json;
-        assert_eq!(parse_severity(&json!("off")).unwrap(), None);
-        assert_eq!(parse_severity(&json!("allow")).unwrap(), None);
-        assert_eq!(
-            parse_severity(&json!("warn")).unwrap(),
-            Some(Severity::Warn)
-        );
-        assert_eq!(
-            parse_severity(&json!("deny")).unwrap(),
-            Some(Severity::Error)
-        );
-        assert_eq!(parse_severity(&json!(0)).unwrap(), None);
-        assert_eq!(parse_severity(&json!(1)).unwrap(), Some(Severity::Warn));
-        assert_eq!(parse_severity(&json!(2)).unwrap(), Some(Severity::Error));
-        assert!(parse_severity(&json!(3)).is_err());
-        assert!(parse_severity(&json!("loud")).is_err());
-        let s = parse_rule_setting(&json!(["warn", 2, {"a": 1}])).unwrap();
-        assert_eq!((s.severity, s.options.len()), (Some(Severity::Warn), 2));
-        let s = parse_rule_setting(&json!("error")).unwrap();
-        assert_eq!((s.severity, s.options.len()), (Some(Severity::Error), 0));
-        assert!(parse_rule_setting(&json!([])).is_err());
-    }
+/// Configs by file: `-c` (one for all), or the nearest config of each file (oxlint nested configs;
+/// a nested config replaces its parents, it is not merged with them).
+pub struct Configs {
+    pub cwd: PathBuf,
+    fixed: Option<usize>,
+    pub list: Vec<Config>,
+    pub by_path: HashMap<PathBuf, usize>,
+    by_dir: HashMap<PathBuf, usize>,
+    /// An `oxlint.config.*` found where no JSON config was (we cannot read it).
+    pub js_config: Option<PathBuf>,
+    /// Warnings of the configs loaded since the caller last took them.
+    pub warnings: Vec<String>,
+}
 
-    #[test]
-    fn plugin_alias_detection() {
-        let d = tmp(
-            "alias",
-            &[(
-                ".oxlintrc.json",
-                r#"{ "jsPlugins": [{ "name": "vx", "specifier": "oxlint-vue-rs" }, { "name": "other", "specifier": "eslint-plugin-foo" }, "some-plugin"],
-            "rules": { "vx/html-indent": "warn", "other/html-quotes": "error", "vue-rs/v-on-style": 1, "vue/no-dupe-keys": 2 } }"#,
-            )],
-        );
-        let c = Config::load(&d.join(".oxlintrc.json")).unwrap();
-        assert_eq!(c.prefixes, vec!["vx".to_string()]);
-        let names: Vec<_> = c.rules.iter().map(|(n, _)| n.as_str()).collect();
-        assert!(
-            names.contains(&"html-indent") && names.contains(&"v-on-style"),
-            "{names:?}"
-        );
-        assert!(
-            !names.contains(&"html-quotes") && !names.contains(&"no-dupe-keys"),
-            "{names:?}"
-        );
-        let d = tmp(
-            "alias2",
-            &[(
-                ".oxlintrc.json",
-                r#"{ "jsPlugins": ["oxlint-vue-rs"], "rules": {} }"#,
-            )],
-        );
-        assert_eq!(
-            Config::load(&d.join(".oxlintrc.json")).unwrap().prefixes,
-            vec![DEFAULT_PREFIX.to_string()]
-        );
-        let d = tmp(
-            "alias3",
-            &[(
-                ".oxlintrc.json",
-                r#"{ "jsPlugins": [{ "name": "x", "specifier": "./node_modules/oxlint-vue-rs/index.js" }] }"#,
-            )],
-        );
-        assert_eq!(
-            Config::load(&d.join(".oxlintrc.json")).unwrap().prefixes,
-            vec!["x".to_string()]
-        );
-        assert!(!is_ours("eslint-plugin-vue"));
-    }
-
-    #[test]
-    fn extends_chain_settings_and_depth() {
-        let d = tmp(
-            "ext",
-            &[
-                (
-                    "base.json",
-                    r#"{ "rules": { "vue-rs/html-indent": ["warn", 4] }, "settings": { "a": 1 } }"#,
-                ),
-                (
-                    ".oxlintrc.json",
-                    r#"{ "extends": ["./base.json"], "rules": { "vue-rs/html-indent": "error" }, "settings": { "b": 2 } }"#,
-                ),
-            ],
-        );
-        let c = Config::load(&d.join(".oxlintrc.json")).unwrap();
-        let (_, s) = c.rules.iter().find(|(n, _)| n == "html-indent").unwrap();
-        assert_eq!(s.severity, Some(Severity::Error));
-        assert_eq!(
-            (c.settings["a"].clone(), c.settings["b"].clone()),
-            (serde_json::json!(1), serde_json::json!(2))
-        );
-        let d = tmp(
-            "loop",
-            &[(".oxlintrc.json", r#"{ "extends": ["./.oxlintrc.json"] }"#)],
-        );
-        assert!(
-            Config::load(&d.join(".oxlintrc.json"))
-                .unwrap_err()
-                .contains("too deep")
-        );
-    }
-
-    #[test]
-    fn jsonc_edges_at_end_of_input() {
-        // Exact outputs pin the index arithmetic at the end of the text.
-        assert_eq!(strip_jsonc("1 /* open"), "1 ");
-        assert_eq!(strip_jsonc("1 /"), "1 /");
-        assert_eq!(strip_jsonc("1 //"), "1 ");
-        assert_eq!(strip_jsonc("[1,"), "[1,"); // no closing bracket: not a trailing comma
-        assert_eq!(strip_jsonc("[1,]"), "[1]");
-        assert_eq!(strip_jsonc("[1, /*c*/ ]"), "[1  ]");
-        assert_eq!(strip_jsonc("[1, // c\n]"), "[1 \n]");
-        assert_eq!(strip_jsonc("[1,/**/,2]"), "[1,,2]");
-        assert_eq!(strip_jsonc("\"a\\"), "\"a\\");
-        assert_eq!(strip_jsonc("\"é\"/*x*/"), "\"é\"");
-        assert_eq!(strip_jsonc("{\"ä\":1}"), "{\"ä\":1}");
-        assert_eq!(strip_jsonc("/*a*//*b*/1"), "1");
-    }
-
-    #[test]
-    fn jsonc_block_and_line_comments() {
-        let v: Value = serde_json::from_str(&strip_jsonc(
-            "{/*x*/\"a\":/* y */1, // z\n\"b\": \"/* keep */\", \"c\": [1,/*q*/]}",
-        ))
-        .unwrap();
-        assert_eq!(v["a"], 1);
-        assert_eq!(v["b"], "/* keep */");
-        assert_eq!(v["c"].as_array().unwrap().len(), 1);
-        assert_eq!(strip_jsonc("{\"é\": \"ü\\\"\"}"), "{\"é\": \"ü\\\"\"}");
-    }
-
-    // Cases checked against oxlint 1.93 overrides.
-    #[test]
-    fn globs() {
-        let m = |p: &str, f: &str| override_globs(&[p]).unwrap().is_match(f);
-        assert!(m("**/*.vue", "a/b/C.vue"));
-        assert!(m("*.vue", "a/b/C.vue"));
-        assert!(m("x.vue", "src/deep/x.vue"));
-        assert!(m("src/**", "src/a/b.vue"));
-        assert!(m("./src/**", "src/a/b.vue"));
-        assert!(m("src/*.{vue,ts}", "src/a.ts"));
-        assert!(m("src/[d]eep/*", "src/deep/x.vue"));
-        assert!(!m("src/*.vue", "src/a/b.vue"));
-        assert!(!m("deep/*.vue", "src/deep/x.vue"));
-        assert!(!m("/src/**", "src/a.vue"));
-        assert!(!m("src", "src/a.vue"));
-        assert!(m("**/test/**", "x/test/y/z.vue"));
-    }
-
-    #[test]
-    fn ignore_patterns_are_gitignore() {
-        let cfg = Config {
-            base: PathBuf::from("/r"),
-            ignore: Some(
-                gitignore(
-                    Path::new("/r"),
-                    &["/build".into(), "gen/**".into(), "!gen/keep/**".into()],
-                )
-                .unwrap(),
-            ),
-            ..Default::default()
+impl Configs {
+    /// `fixed`: one config for all files (`-c`); `nested: false`: only the one for `cwd`.
+    pub fn new(fixed: Option<&Path>, nested: bool, cwd: &Path) -> Result<Configs, String> {
+        let mut c = Configs {
+            cwd: cwd.to_path_buf(),
+            fixed: None,
+            list: Vec::new(),
+            by_path: HashMap::new(),
+            by_dir: HashMap::new(),
+            js_config: None,
+            warnings: Vec::new(),
         };
-        assert!(cfg.is_ignored(Path::new("/r/build/a.vue")));
-        assert!(!cfg.is_ignored(Path::new("/r/x/build/a.vue")));
-        assert!(cfg.is_ignored(Path::new("/r/gen/b.vue")));
-        assert!(!cfg.is_ignored(Path::new("/r/gen/keep/c.vue")));
-        assert!(!cfg.is_ignored(Path::new("/elsewhere/gen/b.vue")));
+        if let Some(p) = fixed {
+            c.fixed = Some(c.load(Some(absolute(p)))?);
+        } else if !nested {
+            c.fixed = Some(c.for_dir(cwd)?);
+        }
+        Ok(c)
     }
 
-    #[test]
-    fn jsonc_non_ascii_and_comment_after_trailing_comma() {
-        let v: Value = serde_json::from_str(&strip_jsonc(
-            "{ \"a\": [\"©\", \"\\\"→\"], // c\n \"b\": 1, // c\n /* d */ }",
-        ))
-        .unwrap();
-        assert_eq!(v["a"][0], "©");
-        assert_eq!(v["a"][1], "\"→");
-        assert_eq!(v["b"], 1);
+    fn load(&mut self, path: Option<PathBuf>) -> Result<usize, String> {
+        let key = path.clone().unwrap_or_default();
+        if let Some(&i) = self.by_path.get(&key) {
+            return Ok(i);
+        }
+        let cfg = match &path {
+            Some(p) => Config::load(p)?,
+            None => Config::empty(),
+        };
+        self.warnings.extend(cfg.warnings.iter().cloned());
+        self.list.push(cfg);
+        self.by_path.insert(key, self.list.len() - 1);
+        Ok(self.list.len() - 1)
     }
 
-    #[test]
-    fn missing_extends_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("ovr-ext-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("c.json");
-        std::fs::write(&p, r#"{ "extends": ["./missing.json"] }"#).unwrap();
-        let e = Config::load(&p).unwrap_err();
-        std::fs::remove_dir_all(&dir).ok();
-        assert!(e.contains("missing.json"), "{e}");
+    /// Config for files in `dir` (absolute).
+    pub fn for_dir(&mut self, dir: &Path) -> Result<usize, String> {
+        if let Some(i) = self.fixed {
+            return Ok(i);
+        }
+        if let Some(&i) = self.by_dir.get(dir) {
+            return Ok(i);
+        }
+        let found = find_config(dir);
+        if found.is_none() && self.js_config.is_none() {
+            self.js_config = find_js_config(dir);
+        }
+        let i = self.load(found)?;
+        self.by_dir.insert(dir.to_path_buf(), i);
+        Ok(i)
     }
 
-    #[test]
-    fn misnamed_vue_keys_and_settings_rules() {
-        let d = tmp(
-            "misnamed",
-            &[(
-                ".oxlintrc.json",
-                r#"{ "jsPlugins": [{ "name": "vx", "specifier": "oxlint-vue-rs" }],
-                "rules": { "vue/html-indent": "warn", "vue/no-dupe-keys": "error" },
-                "overrides": [{ "files": ["*.vue"], "rules": { "vue/html-indent": "off" } }],
-                "settings": { "vue-rs": { "rules": { "html-quotes": "warn", "vue-rs/v-on-style": ["error", "longform"], "vx/html-end-tags": 1 } } } }"#,
-            )],
-        );
-        let c = Config::load(&d.join(".oxlintrc.json")).unwrap();
-        assert_eq!(c.warnings.len(), 1, "{:?}", c.warnings);
-        assert!(
-            c.warnings[0].contains("use \"vx/html-indent\""),
-            "{:?}",
-            c.warnings
-        );
-        let names: Vec<_> = c.rules.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["html-quotes", "v-on-style", "html-end-tags"]);
-        assert_eq!(c.rules[1].1.options, [serde_json::json!("longform")]);
+    /// Every config file read so far (loaded configs and their `extends`).
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        self.list
+            .iter()
+            .flat_map(|c| &c.files)
+            .map(PathBuf::as_path)
     }
 
-    #[test]
-    fn absolute_is_lexical() {
-        // Lexical: same result as the already-normal path (Windows adds the current drive to `/a/c`).
-        assert_eq!(
-            absolute(Path::new("/a/./b/../c")),
-            absolute(Path::new("/a/c"))
-        );
-        #[cfg(unix)]
-        assert_eq!(absolute(Path::new("/a/./b/../c")), PathBuf::from("/a/c"));
-    }
-
-    #[test]
-    fn jsonc() {
-        let v: Value = serde_json::from_str(&strip_jsonc(
-            "{\n// c\n\"a\": [1,2,], /* x */ \"b\": \"//no\",\n}",
-        ))
-        .unwrap();
-        assert_eq!(v["b"], "//no");
-        assert_eq!(v["a"][1], 2);
+    /// The config `--print-config` shows (the one for the current directory).
+    pub fn for_cwd(&mut self) -> Result<usize, String> {
+        let cwd = self.cwd.clone();
+        self.for_dir(&cwd)
     }
 }

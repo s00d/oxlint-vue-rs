@@ -140,7 +140,9 @@ oxlint-vue-rs --rules            # list rules
 | `-c, --config <file>` | config file (default: nearest `.oxlintrc.json`) |
 | `-A/-W/-D <rule>` | allow / warn / deny a rule (`vue-rs/x`, `vue/x` or `x`; `all`); other names go to oxlint |
 | `--fix`, `--fix-suggestions` | apply fixes; also the first suggestion of each problem |
-| `-f, --format` | `default`, `json`, `unix`, `github` |
+| `-f, --format` | `default`, `json`, `unix`, `github` (json: `fix` / `suggestions` edits; offsets are UTF-8 bytes after a leading BOM) |
+| `--stdin-filename <path>` | lint stdin as the file `path` (its config and ignores; for editors): no other paths, no `--fix`, no oxlint |
+| `--lsp` | language server on stdio for `.vue` files: diagnostics, quick fixes, fix all (`source.fixAll.oxlint-vue-rs`); init option `configPath` |
 | `--quiet`, `--deny-warnings`, `--max-warnings <n>` | as in oxlint |
 | `--ignore-pattern <glob>`, `--no-ignore`, `--hidden` | file selection (`.gitignore` honoured); the first two also go to oxlint |
 | `--no-inline-config` | ignore disable comments |
@@ -151,6 +153,34 @@ oxlint-vue-rs --rules            # list rules
 Exit code: 0 clean, 1 problems (or warnings with `--deny-warnings` / over `--max-warnings`, or a file `--fix`
 could not write), 2 usage or config error. `OXLINT_VUE_RS_BINARY=/path/to/binary` overrides the npm binary.
 
+## Editors
+
+- **VS Code** — [Oxlint Vue](https://marketplace.visualstudio.com/items?itemName=s00d.oxlint-vue-rs) (`s00d.oxlint-vue-rs`):
+  vue-rs, oxlint and oxfmt in one extension, each switchable. Cursor and other forks: install the `.vsix` from the
+  [releases](https://github.com/s00d/oxlint-vue-rs/releases) (*Extensions: Install from VSIX…*).
+  [editors/vscode](editors/vscode/README.md)
+- **JetBrains** (PhpStorm, WebStorm, IntelliJ IDEA Ultimate 2026.1.4+) — the same three engines; JetBrains
+  Marketplace once public, until then the `.zip` from the releases (*Settings | Plugins | ⚙ | Install Plugin from
+  Disk*). [editors/jetbrains](editors/jetbrains/README.md)
+- **Any LSP editor** — `oxlint-vue-rs --lsp` (stdio, `.vue` files; init option `configPath`):
+
+```lua
+-- Neovim 0.11+
+vim.lsp.config('oxlint_vue_rs', { cmd = { 'npx', 'oxlint-vue-rs', '--lsp' }, filetypes = { 'vue' }, root_markers = { '.oxlintrc.json', 'package.json' } })
+vim.lsp.enable('oxlint_vue_rs')
+```
+
+```toml
+# Helix: languages.toml
+[language-server.oxlint-vue-rs]
+command = "oxlint-vue-rs"
+args = ["--lsp"]
+
+[[language]]
+name = "vue"
+language-servers = ["vuels", "oxlint-vue-rs"]
+```
+
 ## Documentation
 
 | | |
@@ -158,8 +188,7 @@ could not write), 2 usage or config error. `OXLINT_VUE_RS_BINARY=/path/to/binary
 | [docs/rules.md](docs/rules.md) | every eslint-plugin-vue rule: native in oxlint or here, upstream tests and real-project results per rule |
 | [docs/compatibility.md](docs/compatibility.md) | parity with eslint-plugin-vue: upstream suite, 9 real projects, benchmark, robustness |
 | [docs/architecture.md](docs/architecture.md) | why a Rust core + oxlint plugin, how it is built |
-| [docs/mutation.md](docs/mutation.md) | mutation testing |
-| [docs/releasing.md](docs/releasing.md) | crates.io, GitHub release, npm |
+| [docs/releasing.md](docs/releasing.md) | release workflow: GitHub release, crates.io, npm, editor marketplaces |
 | [TODO.md](TODO.md) | oxlint integration roadmap, known parity gaps |
 | [CHANGELOG.md](CHANGELOG.md) | changes |
 
@@ -179,6 +208,8 @@ scripts/bench.sh <corpora> <node-ref-dir> <eslint-config>     # benchmark
 | `src/utils/` | shared helpers, ESTree-shaped tree and ESLint token store for the stylistic/indent rules |
 | `src/config.rs`, `src/directives.rs`, `src/main.rs` | `.oxlintrc.json`, disable comments, CLI |
 | `npm/`, `scripts/npm/` | oxlint plugin, presets, launcher; packaging and publishing |
+| `src/lsp/` | language server (`--lsp`) |
+| `editors/vscode/`, `editors/jetbrains/` | VS Code extension, JetBrains plugin |
 | `tests/upstream/` | eslint-plugin-vue's RuleTester cases with real ESLint results (MIT, license file there) |
 | `tests/parser-fixtures/` | vue-eslint-parser AST fixtures (MIT) |
 

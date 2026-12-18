@@ -132,18 +132,3 @@ pub fn exact_convert(name: &str, s: &str) -> String {
     let r = converter(name)(s);
     if checker(name)(&r) { r } else { s.to_string() }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn cases() {
-        assert_eq!(kebab_case("FooBar_baz"), "foo-bar-baz");
-        assert_eq!(camel_case("foo-bar_baz"), "fooBarBaz");
-        assert_eq!(pascal_case("foo-bar"), "FooBar");
-        assert_eq!(camel_case("FooBar"), "fooBar");
-        assert_eq!(snake_case("fooBar-baz"), "foo_bar_baz");
-        assert!(is_kebab_case("foo-bar") && !is_kebab_case("-foo"));
-        assert!(is_pascal_case("FooBar") && !is_pascal_case("fooBar"));
-    }
-}

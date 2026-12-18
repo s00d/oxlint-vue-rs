@@ -29,7 +29,44 @@ pub struct Engine<'e, 'a> {
     root: u32,
     /// Matcher for `o.ignores` (`None` when there are none).
     ign: Option<Matcher<'e>>,
+    /// [`climb`] memos, node → where its climb ends: the head of its binary-like chain
+    /// ([`Engine::chain_head`]) and the node [`Engine::is_beginning_of_element`] decides at.
+    heads: Vec<u32>,
+    deciders: Vec<u32>,
     pub out: Vec<Report>,
+}
+
+/// Steps taken by [`climb`] (the test that a chain is walked once).
+#[cfg(test)]
+static CLIMB_STEPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Where the climb from `n` ends: `up` gives the next node or ends there. Every node passed is
+/// remembered in `memo` (node → end; `NONE`: not known), so a chain of `n` nodes visited one by one
+/// is walked once in all, not once per node.
+pub(crate) fn climb(memo: &mut Vec<u32>, n: u32, mut up: impl FnMut(u32) -> Option<u32>) -> u32 {
+    let mut path = Vec::new();
+    let mut cur = n;
+    let end = loop {
+        if let Some(&e) = memo.get(cur as usize)
+            && e != NONE
+        {
+            break e;
+        }
+        #[cfg(test)]
+        CLIMB_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        path.push(cur);
+        match up(cur) {
+            Some(p) => cur = p,
+            None => break cur,
+        }
+    };
+    for x in path {
+        if memo.len() <= x as usize {
+            memo.resize(x as usize + 1, NONE);
+        }
+        memo[x as usize] = end;
+    }
+    end
 }
 
 type R = (u32, u32);
@@ -99,6 +136,8 @@ impl<'e, 'a> Engine<'e, 'a> {
             ignored: vec![false; s.len()],
             root,
             ign,
+            heads: Vec::new(),
+            deciders: Vec::new(),
             out: Vec::new(),
         }
     }
@@ -480,24 +519,42 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
     }
 
-    fn chain_head(&self, mut n: u32) -> u32 {
+    fn chain_head(&mut self, n: u32) -> u32 {
         let ty = self.t.ty(n);
-        loop {
-            let p = self.t.parent(n);
-            if p == NONE || self.t.ty(p) != ty {
-                break;
-            }
-            if open_paren(self.s, self.before_n(n)) {
-                break;
-            }
-            n = p;
-        }
-        self.first(n)
+        let mut memo = std::mem::take(&mut self.heads);
+        let head = climb(&mut memo, n, |cur| {
+            let p = self.t.parent(cur);
+            (p != NONE && self.t.ty(p) == ty && !open_paren(self.s, self.before_n(cur)))
+                .then_some(p)
+        });
+        self.heads = memo;
+        self.first(head)
     }
 
-    fn is_beginning_of_element(&self, token: u32, belonging: u32) -> bool {
+    fn is_beginning_of_element(&mut self, token: u32, belonging: u32) -> bool {
         let ts = self.tr(token).0;
+        // Up to the first parent the loop below decides at (others are passed over).
         let mut n = belonging;
+        if n != NONE {
+            let mut memo = std::mem::take(&mut self.deciders);
+            n = climb(&mut memo, n, |cur| {
+                let p = self.t.parent(cur);
+                let decides = p == NONE || {
+                    let pty = self.t.ty(p);
+                    pty.is_statement_class()
+                        || matches!(
+                            pty,
+                            Ty::VExpressionContainer
+                                | Ty::CallExpression
+                                | Ty::NewExpression
+                                | Ty::ArrayExpression
+                                | Ty::SequenceExpression
+                        )
+                };
+                (!decides).then_some(p)
+            });
+            self.deciders = memo;
+        }
         while n != NONE && self.t.parent(n) != NONE {
             let p = self.t.parent(n);
             let pty = self.t.ty(p);
@@ -2421,4 +2478,58 @@ fn split_lines_keep(text: &str) -> Vec<&str> {
 fn block_prefix_len(l: &str) -> Option<usize> {
     let ws = l.len() - l.trim_start_matches(is_js_ws).len();
     l[ws..].starts_with('*').then_some(ws + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
+
+    use crate::config::Config;
+    use crate::{FixMode, Severity};
+
+    /// [`super::CLIMB_STEPS`] taken by `script-indent` on `src`.
+    fn climb_steps(src: &str) -> usize {
+        let (cfg, path) = (Config::default(), Path::new("/p/a.vue"));
+        let plan = crate::plan(
+            &cfg,
+            path,
+            &[("script-indent".into(), Some(Severity::Error))],
+        );
+        super::CLIMB_STEPS.store(0, Ordering::Relaxed);
+        // The linter recurses per level: the worker stack, as the CLI's.
+        std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .stack_size(1 << 30)
+                .spawn_scoped(s, || {
+                    crate::lint_text(src, path, &cfg, &plan, false, FixMode::Off)
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        });
+        super::CLIMB_STEPS.load(Ordering::Relaxed)
+    }
+
+    /// Given `a+a+…` (left-nested) and `a=a=…` (right-nested) chains of n and 2n operators on a
+    /// line of their own
+    /// When `script-indent` runs
+    /// Then it climbs twice as many steps for 2n, not four times (each chain is walked once).
+    #[test]
+    fn operator_chains_are_climbed_once() {
+        for op in ["+", "="] {
+            let chain = |n: usize| {
+                let src = format!(
+                    "<script>\ny\nx = {}a\n</script>\n",
+                    format!("a{op}").repeat(n)
+                );
+                climb_steps(&src)
+            };
+            let (a, b) = (chain(1000), chain(2000));
+            assert!(
+                a >= 1000 && b <= 2 * a + 10,
+                "{op}: n → {a} steps, 2n → {b}"
+            );
+        }
+    }
 }

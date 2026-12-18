@@ -1,6 +1,6 @@
 //! vue/v-on-event-hyphenation
 
-use crate::ast::DirectiveArgument;
+use crate::ast::{DirectiveArgument, ElementId};
 use crate::rule::{Ctx, Fix, Rule, RuleOptions};
 use crate::utils::casing::converter;
 use crate::utils::regexp::GroupMatcher;
@@ -17,8 +17,18 @@ struct R {
 impl Rule for R {
     fn run(&self, ctx: &mut Ctx) {
         let Some(doc) = ctx.doc() else { return };
+        // Per element, once (a scan of its attributes per `v-on` is quadratic on a long tag).
+        let mut last: Option<(ElementId, bool)> = None;
         for (e, _, a, k) in body_directives(doc, "on") {
-            if !is_custom_component(e, false) || self.ignore_tags.is_match(&e.raw_name) {
+            let custom = match last {
+                Some((id, c)) if id == e.id => c,
+                _ => {
+                    let c = is_custom_component(e, false);
+                    last = Some((e.id, c));
+                    c
+                }
+            };
+            if !custom || self.ignore_tags.is_match(&e.raw_name) {
                 continue;
             }
             let Some(DirectiveArgument::Static(arg)) = &k.argument else {

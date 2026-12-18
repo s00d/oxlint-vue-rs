@@ -1,12 +1,22 @@
 # Build prebuilt binaries for every platform, attach them and the npm tarballs to a GitHub release, and
-# (optionally) publish the npm packages.
+# (optionally) publish to crates.io, npm, the VS Code Marketplace and the JetBrains Marketplace.
 #
 # Run manually: Actions → release → Run workflow.
 #   github_release (default true):  GitHub release `<version>` (from Cargo.toml, no `v` prefix) with the binaries and
 #                                   the npm tarballs; an existing release gets its assets replaced.
-#   npm_publish    (default false): also publish the npm packages (NPM_TOKEN secret, or npm trusted publishing /
-#                                   OIDC when the secret is unset). Versions already on npm are skipped.
-# With both off it is a dry run: everything is built and kept as workflow artifacts.
+#   crates_publish (default false): also publish the crate to crates.io (trusted publishing / OIDC, no secret).
+#                                   A version already on crates.io is skipped.
+#   npm_publish    (default false): also publish the npm packages (npm trusted publishing / OIDC; NPM_TOKEN secret
+#                                   only as a fallback). Versions already on npm are skipped.
+#   vscode_publish (default false): also publish the VS Code extension to the Marketplace (Trusted Publishing /
+#                                   OIDC policy on the publisher; VSCE_PAT secret only as a fallback, global PATs stop
+#                                   working on 2027-01-27).
+#   jetbrains_publish (default false): also publish the JetBrains plugin to the JetBrains Marketplace
+#                                   (JETBRAINS_TOKEN secret; skipped when unset). The first upload of the plugin
+#                                   must be done by hand on plugins.jetbrains.com.
+# The editor plugins get the Cargo.toml version; the release also carries `oxlint-vue-rs-<version>.vsix` and
+# `oxlint-vue-jetbrains-<version>.zip`.
+# With all off it is a dry run: everything is built and kept as workflow artifacts.
 name: release
 
 on:
@@ -16,12 +26,24 @@ on:
         description: Create/update the GitHub release with binaries and npm tarballs
         type: boolean
         default: true
+      crates_publish:
+        description: Also publish the crate to crates.io
+        type: boolean
+        default: false
       npm_publish:
         description: Also publish the npm packages
         type: boolean
         default: false
+      vscode_publish:
+        description: Also publish the VS Code extension to the Marketplace
+        type: boolean
+        default: false
+      jetbrains_publish:
+        description: Also publish the JetBrains plugin (JetBrains Marketplace)
+        type: boolean
+        default: false
 
-# Least privilege: jobs only read the repo; `npm` and `github-release` widen it for what they need.
+# Least privilege: jobs only read the repo; the publishing jobs and `github-release` widen it for what they need.
 permissions:
   contents: read
 
@@ -149,8 +171,103 @@ jobs:
           for p in dist-npm/platforms/*; do publish "$p"; done
           publish dist-npm/oxlint-vue-rs
 
+  crates:
+    needs: test
+    if: inputs.crates_publish
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write # crates.io trusted publishing
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Already on crates.io?
+        id: check
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if curl -sfo /dev/null -A "oxlint-vue-rs release workflow" "https://crates.io/api/v1/crates/oxlint-vue-rs/$version"; then
+            echo "::notice::oxlint-vue-rs $version is already on crates.io, skipped"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.check.outputs.skip != 'true'
+        uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - if: steps.check.outputs.skip != 'true'
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  vscode:
+    needs: test
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write # VS Code Marketplace Trusted Publishing (vsce --oidc)
+    defaults:
+      run:
+        working-directory: editors/vscode
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Build the .vsix
+        run: |
+          version=$(grep -m1 '^version' ../../Cargo.toml | cut -d'"' -f2)
+          npm ci --no-audit --no-fund
+          npm version "$version" --no-git-tag-version --allow-same-version
+          npm run package
+          ls "oxlint-vue-rs-$version.vsix"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vscode-vsix
+          path: editors/vscode/*.vsix
+          if-no-files-found: error
+      - name: Publish
+        if: inputs.vscode_publish
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          vsix=$(ls ./*.vsix)
+          if [ -n "$VSCE_PAT" ]; then npx --yes @vscode/vsce@^4 publish --packagePath "$vsix" -p "$VSCE_PAT"
+          else npx --yes @vscode/vsce@^4 publish --packagePath "$vsix" --oidc; fi
+
+  jetbrains:
+    needs: test
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: editors/jetbrains
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build the plugin zip
+        run: |
+          version=$(grep -m1 '^version' ../../Cargo.toml | cut -d'"' -f2)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          ./gradlew -Pversion="$version" buildPlugin
+          ls "build/distributions/oxlint-vue-jetbrains-$version.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jetbrains-zip
+          path: editors/jetbrains/build/distributions/*.zip
+          if-no-files-found: error
+      - name: Publish
+        if: inputs.jetbrains_publish
+        env:
+          ORG_GRADLE_PROJECT_intellijPlatformPublishingToken: ${{ secrets.JETBRAINS_TOKEN }} # publishing.token's default source
+        run: |
+          if [ -n "$ORG_GRADLE_PROJECT_intellijPlatformPublishingToken" ]; then ./gradlew -Pversion="$VERSION" publishPlugin; else echo "::notice::JETBRAINS_TOKEN is not set, JetBrains Marketplace skipped"; fi
+
   github-release:
-    needs: npm
+    needs: [npm, vscode, jetbrains]
     if: inputs.github_release
     runs-on: ubuntu-22.04
     permissions:
@@ -171,6 +288,8 @@ jobs:
             target=${dir#artifacts/bin-}
             for f in "$dir"/*; do cp "$f" "rel/$(basename "${f%.exe}")-$target$( [[ $f == *.exe ]] && echo .exe)"; done
           done
+          cp artifacts/vscode-vsix/*.vsix "rel/oxlint-vue-rs-$version.vsix"
+          cp artifacts/jetbrains-zip/*.zip "rel/oxlint-vue-jetbrains-$version.zip"
           if gh release view "$version" >/dev/null 2>&1; then
             gh release upload "$version" rel/* artifacts/npm-tarballs/*.tgz --clobber
           else

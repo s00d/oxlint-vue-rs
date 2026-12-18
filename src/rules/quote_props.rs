@@ -1,6 +1,7 @@
 //! vue/quote-props
 
 use crate::rule::{Ctx, Fix, Rule, RuleOptions};
+use crate::utils::indent::climb;
 use crate::utils::indent::tree::{F, Ty, flag};
 use crate::utils::js::js_number;
 use crate::utils::tpl_ext::*;
@@ -214,23 +215,27 @@ impl Rule for QuoteProps {
         }
         // The Vue wrapper: inside an attribute value, quotes in the fix text become the quote
         // the attribute does not use.
+        // node → its nearest container (else the root), so deep nesting is walked once
+        let mut containers = Vec::new();
         let out = found
             .into_iter()
             .map(|(p, mut r)| {
-                let mut cur = e.parent(p);
-                while let Some(c) = cur {
-                    if e.ty(c) == Ty::VExpressionContainer {
-                        let in_value = e.parent(c).is_some_and(|a| e.ty(a) == Ty::VAttribute);
-                        let q = e.text(e.range(c)).chars().next();
-                        if in_value && matches!(q, Some('"' | '\'')) {
-                            let to = if q == Some('"') { "'" } else { "\"" };
-                            if let Some(f) = r.fix.as_mut() {
-                                f.text = f.text.replace(['"', '\''], to);
-                            }
+                let c = e.parent(p).map(|c| {
+                    climb(&mut containers, c, |c| {
+                        if e.ty(c) == Ty::VExpressionContainer { None } else { e.parent(c) }
+                    })
+                });
+                if let Some(c) = c
+                    && e.ty(c) == Ty::VExpressionContainer
+                {
+                    let in_value = e.parent(c).is_some_and(|a| e.ty(a) == Ty::VAttribute);
+                    let q = e.text(e.range(c)).chars().next();
+                    if in_value && matches!(q, Some('"' | '\'')) {
+                        let to = if q == Some('"') { "'" } else { "\"" };
+                        if let Some(f) = r.fix.as_mut() {
+                            f.text = f.text.replace(['"', '\''], to);
                         }
-                        break;
                     }
-                    cur = e.parent(c);
                 }
                 r
             })

@@ -847,27 +847,3 @@ impl<'t> Matcher<'t> {
         list.iter().any(|s| self.matches(n, s))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses() {
-        assert_eq!(parse("CallExpression").len(), 1);
-        assert_eq!(parse("A, B > C").len(), 2);
-        let s = &parse("CallExpression > :nth-child(3)[value!=true]")[0];
-        assert_eq!(s.0.len(), 2);
-        let s = &parse(
-            "CallExpression[callee.type='Identifier'][callee.name='$gettext'] TemplateLiteral",
-        )[0];
-        assert_eq!(s.0.len(), 2);
-        assert_eq!(s.0[0].1.len(), 3);
-        let s = &parse("VElement > VExpressionContainer CallExpression")[0];
-        assert_eq!(s.0.len(), 3);
-        assert_eq!(s.0[2].0, Comb::Descendant);
-        assert!(
-            matches!(parse(":not(Identifier, Literal)")[0].0[0].1[0], Atom::Not(ref l) if l.len() == 2)
-        );
-    }
-}

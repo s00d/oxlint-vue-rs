@@ -8,7 +8,7 @@ the deprecated and Vue 2-only ones. Per-rule detail: [rules.md](rules.md).
 
 Every RuleTester case of eslint-plugin-vue for these 210 rules was replayed through real ESLint and recorded
 (`tests/upstream/*.json`): diagnostics with full locations, single-pass fix output, suggestions. The harness
-(`tests/upstream.rs`) requires exact equality of line, column, end line, end column, message, fix output and
+(`tests/it/upstream.rs`) requires exact equality of line, column, end line, end column, message, fix output and
 suggestion outputs.
 
 | | |
@@ -85,10 +85,9 @@ ESLint is); oxlint-vue its 25 template rules plus oxlint's defaults. Single-thre
 
 ## 4. Robustness
 
-- `tests/robustness.rs`: every rule over all ~5900 distinct upstream inputs and parser fixtures, whole and cut
+- `tests/it/robustness.rs`: every rule over all ~5900 distinct upstream inputs and parser fixtures, whole and cut
   at 7 points, as `.vue` (JS and TS) and `.js` — no panics.
 - `--fix` on copies of the corpora converges (a re-run reports nothing fixable).
-- Mutation testing (`cargo mutants`), see [mutation.md](mutation.md).
 
 ## 5. Deliberate differences from eslint-plugin-vue
 
@@ -132,7 +131,7 @@ ESLint is); oxlint-vue its 25 template rules plus oxlint's defaults. Single-thre
 - **`no-ref-as-operand` checks right operands of `&&` / `||` in a test** (`if (a && hasNext)` with a `ref`
   `hasNext`): ported from eslint-plugin-vue's main branch (#3148, after 10.12.1). All 3 such reports on the new
   corpora (halo, vue-pure-admin) are real bugs: the ref object is always truthy.
-- **Fixes are checked against Vue, not against ESLint's output.** `tests/fixes.rs` and `scripts/fix-check.mjs`
+- **Fixes are checked against Vue, not against ESLint's output.** `tests/it/fix_corpus.rs` and `scripts/fix-check.mjs`
   run every fix and suggestion on the upstream inputs and the corpora and compile the result with
   @vue/compiler-sfc; where eslint-plugin-vue's fix breaks the code or changes what renders, ours is narrower:
   - CRLF files keep CRLF (ESLint inserts `\n`); no fix writes whitespace or `>` into an unquoted attribute value
