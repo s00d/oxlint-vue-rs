@@ -1,9 +1,12 @@
 name: ci
 
+# Docs and the release workflow alone do not trigger a run.
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**', '.github/workflows/release.yml']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', '.github/workflows/release.yml']
   workflow_dispatch:
 
 env:
