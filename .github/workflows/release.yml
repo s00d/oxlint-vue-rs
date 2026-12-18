@@ -59,6 +59,27 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # GITHUB_TOKEN can create a ref only at the branch's head commit (403 "Resource not accessible by integration"
+  # otherwise), and main may move while the builds run: tag the run's commit first, while it is still the head.
+  tag:
+    if: inputs.github_release
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tag the run's commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$version" --jq .object.sha 2>/dev/null); then
+            [ "$sha" = "$GITHUB_SHA" ] || { echo "::error::tag $version exists at $sha, not at $GITHUB_SHA"; exit 1; }
+          else
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$version" -f sha="$GITHUB_SHA" >/dev/null
+          fi
+
   build:
     strategy:
       fail-fast: false
@@ -306,7 +327,7 @@ jobs:
           ./gradlew -Pversion="$(grep -m1 '^version' ../../Cargo.toml | cut -d'"' -f2)" publishPlugin
 
   github-release:
-    needs: [npm-pack, vscode, jetbrains]
+    needs: [tag, npm-pack, vscode, jetbrains]
     if: inputs.github_release
     runs-on: ubuntu-22.04
     permissions:
@@ -332,5 +353,5 @@ jobs:
           if gh release view "$version" >/dev/null 2>&1; then
             gh release upload "$version" rel/* artifacts/npm-tarballs/*.tgz --clobber
           else
-            gh release create "$version" rel/* artifacts/npm-tarballs/*.tgz --title "$version" --notes-file RELEASE_NOTES.md --latest --target "$GITHUB_SHA"
+            gh release create "$version" rel/* artifacts/npm-tarballs/*.tgz --title "$version" --notes-file RELEASE_NOTES.md --latest --verify-tag # the tag job made it
           fi
