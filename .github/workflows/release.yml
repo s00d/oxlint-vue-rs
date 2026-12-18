@@ -11,8 +11,8 @@
 #   vscode_publish (default false): also publish the VS Code extension to the Marketplace (Trusted Publishing /
 #                                   OIDC policy on the publisher; VSCE_PAT secret only as a fallback, global PATs stop
 #                                   working on 2027-01-27).
-#   openvsx_publish (default false): also publish the VS Code extension to Open VSX (OVSX_PAT secret: a token of
-#                                   the open-vsx.org account that owns namespace s00d). A version already there is skipped.
+#   openvsx_publish (default false): also publish the VS Code extension to Open VSX (Trusted Publishing / OIDC, no
+#                                   secret). A version already there is skipped.
 #   jetbrains_publish (default false): also publish the JetBrains plugin to the JetBrains Marketplace
 #                                   (JETBRAINS_TOKEN secret). The first upload of the plugin
 #                                   must be done by hand on plugins.jetbrains.com.
@@ -245,6 +245,9 @@ jobs:
     needs: vscode
     if: inputs.openvsx_publish
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write # Open VSX Trusted Publishing (open-vsx.org → Settings → Trusted Publishers: s00d/oxlint-vue-rs, release.yml)
     steps:
       - uses: actions/setup-node@v5
         with:
@@ -254,11 +257,7 @@ jobs:
           name: vscode-vsix
       - name: Publish
         shell: bash
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }} # an access token of the open-vsx.org account that owns namespace s00d
-        run: |
-          [ -n "$OVSX_PAT" ] || { echo "::error::OVSX_PAT is not set"; exit 1; }
-          npx --yes ovsx@^1 publish --packagePath ./*.vsix -p "$OVSX_PAT" --skip-duplicate
+        run: npx --yes ovsx@^1 publish --packagePath ./*.vsix --trusted-publishing --skip-duplicate
 
   jetbrains:
     runs-on: ubuntu-22.04

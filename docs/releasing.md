@@ -33,12 +33,11 @@ only that input checked. Versions already on crates.io / npm are skipped.
 
 Credentials:
 
-- **crates.io, npm, VS Code Marketplace** — trusted publishing (OIDC), no secrets. Configured once per package:
+- **crates.io, npm, VS Code Marketplace, Open VSX** — trusted publishing (OIDC), no secrets. Configured once per package:
   crates.io → crate → Settings → Trusted Publishing (`s00d/oxlint-vue-rs`, `release.yml`, no environment); npmjs.com
   → each of the 9 packages → Settings → Trusted publisher (GitHub Actions, `release.yml`); the Marketplace
-  publisher's OIDC policy (`VSCE_PAT` is only a fallback).
-- **Open VSX** — the repository secret `OVSX_PAT` (an access token of the open-vsx.org account that owns namespace
-  `s00d`).
+  publisher's OIDC policy (`VSCE_PAT` is only a fallback); open-vsx.org → Settings → Trusted Publishers (namespace
+  `s00d`, GitHub Actions, `release.yml`).
 - **JetBrains Marketplace** — the repository secret `JETBRAINS_TOKEN`. The plugin's first
   upload is done by hand on plugins.jetbrains.com.
 
