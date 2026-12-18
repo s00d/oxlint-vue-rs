@@ -1,5 +1,7 @@
 //! vue/no-unused-components
 
+use std::collections::HashSet;
+
 use oxc::ast::ast::Expression;
 
 use crate::ast::{AttributeKey, AttributeValue, Namespace};
@@ -81,12 +83,18 @@ impl Rule for NoUnusedComponents {
                 }
             }
         }
+        // The used names' cased forms once (a comparison per registered × used is quadratic).
+        let cased: HashSet<String> = used
+            .iter()
+            .filter(|n| !n.contains('_'))
+            .flat_map(|n| [pascal_case(n), camel_case(n)])
+            .collect();
+        let used: HashSet<&str> = used.iter().map(String::as_str).collect();
         for (p, name) in registered {
             let ok = if is_pascal_case(&name) || is_camel_case(&name) {
-                used.iter()
-                    .any(|n| !n.contains('_') && (name == pascal_case(n) || name == camel_case(n)))
+                cased.contains(&name)
             } else {
-                used.contains(&name)
+                used.contains(name.as_str())
             };
             if !ok {
                 ctx.report_id(

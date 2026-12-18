@@ -9,6 +9,8 @@ mod engine;
 pub mod store;
 pub mod tree;
 
+pub(crate) use engine::climb;
+
 use oxc::span::Span;
 use serde_json::Value;
 

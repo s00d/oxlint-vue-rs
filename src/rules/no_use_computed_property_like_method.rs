@@ -1,6 +1,7 @@
 //! vue/no-use-computed-property-like-method
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::collections::{HashMap, HashSet};
 
 use oxc::ast::AstKind;
@@ -13,7 +14,7 @@ use oxc::syntax::scope::ScopeFlags;
 use crate::rule::{Ctx, Rule, RuleOptions, fmt_msg};
 use crate::utils::js;
 use crate::utils::template::template_expr_containers;
-use crate::utils::tpl_analysis::{Nodes, Tree, innermost_vue};
+use crate::utils::tpl_analysis::{Nodes, Tree, VueScopes};
 use crate::utils::tpl_misc::is_this;
 use crate::utils::vue_component::{self as vc, FnNode};
 
@@ -31,13 +32,51 @@ fn key(e: &Expression) -> usize {
 
 /// `resolvedExpressions(node)`.
 fn resolved<'a>(sem: Option<&Semantic<'a>>, e: &'a Expression<'a>) -> Vec<&'a Expression<'a>> {
-    let mut map: HashMap<usize, Vec<&'a Expression<'a>>> = HashMap::new();
-    resolved_internal(sem, e, &mut map)
+    let mut map: HashMap<usize, Rc<Resolved<'a>>> = HashMap::new();
+    let root = resolved_internal(sem, e, &mut map);
+    // Flatten once, first occurrences kept (what deduplicating every list on the way up gives).
+    // A list reached again adds nothing new: its expressions came the first time.
+    let mut out = Vec::new();
+    let mut seen: HashSet<usize> = HashSet::new();
+    let mut lists: HashSet<*const Resolved<'a>> = HashSet::new();
+    let mut stack: Vec<Part<'a>> = vec![Part::List(root)];
+    while let Some(p) = stack.pop() {
+        match p {
+            Part::Expr(x) => {
+                if seen.insert(key(x)) {
+                    out.push(x);
+                }
+            }
+            Part::List(l) => {
+                if lists.insert(Rc::as_ptr(&l)) {
+                    stack.extend(l.parts.borrow().iter().rev().cloned());
+                }
+            }
+        }
+    }
+    out
 }
 
-fn push_unique<'a>(v: &mut Vec<&'a Expression<'a>>, e: &'a Expression<'a>) {
-    if !v.iter().any(|x| key(x) == key(e)) {
-        v.push(e);
+/// The resolved expressions of one node, kept as the lists of its parts in order (copying each
+/// part's list into its parent's is quadratic on `a ? b : c ? d : …`).
+struct Resolved<'a> {
+    parts: RefCell<Vec<Part<'a>>>,
+    /// Finished (else: being resolved, a reference back to it is a cycle).
+    done: Cell<bool>,
+}
+
+#[derive(Clone)]
+enum Part<'a> {
+    Expr(&'a Expression<'a>),
+    List(Rc<Resolved<'a>>),
+}
+
+impl<'a> Resolved<'a> {
+    fn new(parts: Vec<Part<'a>>, done: bool) -> Rc<Self> {
+        Rc::new(Resolved {
+            parts: RefCell::new(parts),
+            done: Cell::new(done),
+        })
     }
 }
 
@@ -45,58 +84,68 @@ fn push_unique<'a>(v: &mut Vec<&'a Expression<'a>>, e: &'a Expression<'a>) {
 fn resolved_internal<'a>(
     sem: Option<&Semantic<'a>>,
     e: &'a Expression<'a>,
-    map: &mut HashMap<usize, Vec<&'a Expression<'a>>>,
-) -> Vec<&'a Expression<'a>> {
+    map: &mut HashMap<usize, Rc<Resolved<'a>>>,
+) -> Rc<Resolved<'a>> {
     let e = js::skip_parens(e);
     let k = key(e);
-    if !map.contains_key(&k) {
-        map.insert(k, Vec::new());
-        let mut found = Vec::new();
-        match e {
-            Expression::Identifier(id) => {
-                if let Some(sem) = sem
-                    && let Some(sym) = js::ref_symbol(sem, id)
+    if let Some(r) = map.get(&k) {
+        if r.done.get() {
+            return r.clone();
+        }
+        // A cycle: the node being resolved stands for itself, here and first in its own list.
+        if r.parts.borrow().is_empty() {
+            r.parts.borrow_mut().push(Part::Expr(e));
+        }
+        return Resolved::new(vec![Part::Expr(e)], true);
+    }
+    let r = Resolved::new(Vec::new(), false);
+    map.insert(k, r.clone());
+    let mut found: Vec<Part<'a>> = Vec::new();
+    let mut add = |x: Rc<Resolved<'a>>| found.push(Part::List(x));
+    match e {
+        Expression::Identifier(id) => {
+            if let Some(sem) = sem
+                && let Some(sym) = js::ref_symbol(sem, id)
+            {
+                let sc = sem.scoping();
+                // The declaration `const x = <init>` (a write reference in ESLint).
+                if let AstKind::VariableDeclarator(d) = sem.nodes().kind(sc.symbol_declaration(sym))
+                    && matches!(&d.id, BindingPattern::BindingIdentifier(b) if b.symbol_id() == sym)
+                    && let Some(init) = &d.init
                 {
-                    let sc = sem.scoping();
-                    // The declaration `const x = <init>` (a write reference in ESLint).
-                    if let AstKind::VariableDeclarator(d) = sem.nodes().kind(sc.symbol_declaration(sym))
-                        && matches!(&d.id, BindingPattern::BindingIdentifier(b) if b.symbol_id() == sym)
-                        && let Some(init) = &d.init
+                    add(resolved_internal(Some(sem), init, map));
+                }
+                let ids: Vec<NodeId> = sc.get_resolved_references(sym).map(|r| r.node_id()).collect();
+                for rid in ids {
+                    let span = sem.nodes().kind(rid).span();
+                    if let Some(p) = sem.parent_of(rid)
+                        && let AstKind::AssignmentExpression(a) = sem.nodes().kind(p)
+                        && a.left.span() == span
                     {
-                        found.extend(resolved_internal(Some(sem), init, map));
-                    }
-                    let ids: Vec<NodeId> = sc.get_resolved_references(sym).map(|r| r.node_id()).collect();
-                    for rid in ids {
-                        let span = sem.nodes().kind(rid).span();
-                        if let Some(p) = sem.parent_of(rid)
-                            && let AstKind::AssignmentExpression(a) = sem.nodes().kind(p)
-                            && a.left.span() == span
-                        {
-                            found.extend(resolved_internal(Some(sem), &a.right, map));
-                        }
+                        add(resolved_internal(Some(sem), &a.right, map));
                     }
                 }
             }
-            Expression::ConditionalExpression(c) => {
-                found.extend(resolved_internal(sem, &c.consequent, map));
-                found.extend(resolved_internal(sem, &c.alternate, map));
-            }
-            Expression::LogicalExpression(l) => {
-                found.extend(resolved_internal(sem, &l.left, map));
-                found.extend(resolved_internal(sem, &l.right, map));
-            }
-            _ => {}
         }
-        let entry = map.get_mut(&k).unwrap();
-        for f in found {
-            push_unique(entry, f);
+        Expression::ConditionalExpression(c) => {
+            add(resolved_internal(sem, &c.consequent, map));
+            add(resolved_internal(sem, &c.alternate, map));
         }
+        Expression::LogicalExpression(l) => {
+            add(resolved_internal(sem, &l.left, map));
+            add(resolved_internal(sem, &l.right, map));
+        }
+        _ => {}
     }
-    let entry = map.get_mut(&k).unwrap();
-    if entry.is_empty() {
-        entry.push(e);
+    // Every finished list holds an expression, so `found` is empty only with no parts.
+    let mut parts = r.parts.borrow_mut();
+    parts.extend(found);
+    if parts.is_empty() {
+        parts.push(Part::Expr(e));
     }
-    entry.clone()
+    drop(parts);
+    r.done.set(true);
+    r
 }
 
 /// `canBeFunction`.
@@ -161,6 +210,11 @@ struct Comp<'s, 'a> {
     sem: Option<&'s Semantic<'a>>,
     maybe_functions: RefCell<HashMap<String, bool>>,
     functions: Vec<FnData<'a>>,
+    /// Name → the first computed property of that name in `functions` (a scan per call is
+    /// quadratic).
+    computed: HashMap<String, usize>,
+    /// Name → the first function of that name in `functions`.
+    first: HashMap<String, usize>,
     expr_cache: RefCell<HashMap<usize, bool>>,
 }
 
@@ -209,7 +263,14 @@ impl<'s, 'a> Comp<'s, 'a> {
                 }
             }
         }
-        Comp { sem, maybe_functions: RefCell::new(maybe), functions, expr_cache: RefCell::new(HashMap::new()) }
+        let (mut computed, mut first) = (HashMap::new(), HashMap::new());
+        for (i, f) in functions.iter().enumerate() {
+            if f.kind == Kind::Computed {
+                computed.entry(f.name.clone()).or_insert(i);
+            }
+            first.entry(f.name.clone()).or_insert(i);
+        }
+        Comp { sem, maybe_functions: RefCell::new(maybe), functions, computed, first, expr_cache: RefCell::new(HashMap::new()) }
     }
 
     fn maybe_return_function(&self, f: &FnData<'a>) -> bool {
@@ -268,7 +329,7 @@ impl<'s, 'a> Comp<'s, 'a> {
                     && self.this(m.object())
                 {
                     let n = js::member_name(m);
-                    if let Some(f) = self.functions.iter().find(|f| Some(&f.name) == n.as_ref())
+                    if let Some(f) = n.and_then(|n| self.first.get(&n)).map(|&i| &self.functions[i])
                         && f.kind == Kind::Methods
                         && !self.maybe_return_function(f)
                     {
@@ -289,7 +350,7 @@ impl<'s, 'a> Comp<'s, 'a> {
             return *c;
         }
         self.maybe_functions.borrow_mut().insert(name.to_string(), true);
-        let r = match self.functions.iter().find(|f| f.name == name) {
+        let r = match self.first.get(name).map(|&i| &self.functions[i]) {
             Some(f) if f.kind == Kind::Computed => self.maybe_return_function(f),
             _ => true,
         };
@@ -298,7 +359,7 @@ impl<'s, 'a> Comp<'s, 'a> {
     }
 
     fn verify_call(&self, ctx: &mut Ctx, name: &str, span: Span, member: bool) {
-        let Some(f) = self.functions.iter().find(|f| f.name == name && f.kind == Kind::Computed) else {
+        let Some(f) = self.computed.get(name).map(|&i| &self.functions[i]) else {
             return;
         };
         if self.maybe_return_function(f) {
@@ -358,6 +419,7 @@ impl Rule for NoUseComputedPropertyLikeMethod {
         let comps: HashMap<NodeId, Comp> = objs.iter().map(|o| (o.node_id(), Comp::new(sem, o.obj))).collect();
         if let Some(sem) = sem {
             let vue_ids: HashSet<NodeId> = comps.keys().copied().collect();
+            let scopes = VueScopes::new(sem, &vue_ids);
             for n in sem.nodes().iter() {
                 let AstKind::CallExpression(call) = n.kind() else { continue };
                 let Some(m) = js::skip_parens(&call.callee).as_member_expression() else { continue };
@@ -366,7 +428,7 @@ impl Rule for NoUseComputedPropertyLikeMethod {
                     continue;
                 }
                 let Some(name) = js::member_name(m) else { continue };
-                if let Some(v) = innermost_vue(sem, &vue_ids, n.id()) {
+                if let Some(v) = scopes.innermost(n.id()) {
                     comps[&v].verify_call(ctx, &name, call.span, true);
                 }
             }
@@ -383,9 +445,16 @@ impl Rule for NoUseComputedPropertyLikeMethod {
                 continue;
             }
             let nodes = Nodes::of(c);
+            // Free references' spans once per container (a scan per identifier is quadratic).
+            let free: HashSet<Span> = c
+                .references
+                .iter()
+                .filter(|r| r.variable.is_none())
+                .map(|r| r.span)
+                .collect();
             for (i, k) in nodes.kinds.iter().enumerate() {
                 let AstKind::IdentifierReference(id) = k else { continue };
-                if !c.references.iter().any(|r| r.variable.is_none() && r.span == id.span) {
+                if !free.contains(&id.span) {
                     continue;
                 }
                 if let Some(p) = nodes.parent_of(i)

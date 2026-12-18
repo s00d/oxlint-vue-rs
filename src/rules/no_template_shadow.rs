@@ -1,6 +1,6 @@
 //! vue/no-template-shadow
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Child, Document, ElementId};
 use crate::rule::{Ctx, Rule, RuleOptions, fmt_msg};
@@ -12,31 +12,47 @@ struct R {
 
 const GROUPS: [&str; 6] = ["props", "computed", "data", "asyncData", "methods", "setup"];
 
-fn walk(
-    ctx: &mut Ctx,
-    doc: &Document,
-    id: ElementId,
-    js: &HashSet<String>,
-    allow: &[String],
-    mut scope: Vec<String>,
-) {
-    let e = doc.element(id);
-    for v in &e.variables {
-        if allow.contains(&v.name) {
+/// Reports template variables declared again in an upper scope (an ancestor's variable, a script
+/// binding). One walk down the tree with a name → count map of the scope, the element's own names
+/// added on the way down and removed on the way up: a copy of the scope per element is quadratic
+/// on deep nesting.
+fn walk(ctx: &mut Ctx, doc: &Document, root: ElementId, js: &HashSet<String>, allow: &[String]) {
+    let mut scope: HashMap<&str, u32> = HashMap::new();
+    // (element, names it added; `None` = entering): iterative, nesting depth is unbounded.
+    let mut stack: Vec<(ElementId, Option<Vec<&str>>)> = vec![(root, None)];
+    while let Some((id, added)) = stack.pop() {
+        if let Some(added) = added {
+            for n in added {
+                if let Some(c) = scope.get_mut(n) {
+                    *c -= 1;
+                    if *c == 0 {
+                        scope.remove(n);
+                    }
+                }
+            }
             continue;
         }
-        if scope.contains(&v.name) || js.contains(&v.name) {
-            ctx.report(
-                v.span,
-                fmt_msg("Variable '{{name}}' is already declared in the upper scope.", &[("name", &v.name)]),
-            );
-        } else {
-            scope.push(v.name.clone());
+        let e = doc.element(id);
+        let mut added = Vec::new();
+        for v in &e.variables {
+            if allow.contains(&v.name) {
+                continue;
+            }
+            if scope.contains_key(v.name.as_str()) || js.contains(&v.name) {
+                ctx.report(
+                    v.span,
+                    fmt_msg("Variable '{{name}}' is already declared in the upper scope.", &[("name", &v.name)]),
+                );
+            } else {
+                *scope.entry(v.name.as_str()).or_default() += 1;
+                added.push(v.name.as_str());
+            }
         }
-    }
-    for c in &e.children {
-        if let Child::Element(c) = c {
-            walk(ctx, doc, *c, js, allow, scope.clone());
+        stack.push((id, Some(added)));
+        for c in e.children.iter().rev() {
+            if let Child::Element(c) = c {
+                stack.push((*c, None));
+            }
         }
     }
 }
@@ -67,7 +83,7 @@ impl Rule for R {
                 js.insert(p.name);
             }
         }
-        walk(ctx, doc, root, &js, &self.allow, Vec::new());
+        walk(ctx, doc, root, &js, &self.allow);
     }
 }
 

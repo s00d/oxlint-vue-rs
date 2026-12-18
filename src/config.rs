@@ -12,6 +12,7 @@
 //! `settings`, so that setup needs no `jsPlugins` entry and oxlint skips its JS plugin pipeline (faster
 //! plain `oxlint` runs), at the cost of oxlint no longer validating those rule names.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
@@ -52,6 +53,8 @@ pub struct Config {
     pub globals: Value,
     /// Config problems that are not errors (printed as warnings).
     pub warnings: Vec<String>,
+    /// Every file read for this config: the file itself, then its `extends` chain.
+    pub files: Vec<PathBuf>,
     /// `vue/<rule>` keys naming one of our rules (oxlint rejects them; ignored here).
     misnamed: Vec<String>,
 }
@@ -244,6 +247,7 @@ impl Config {
         if depth > 16 {
             return Err("extends nesting too deep".into());
         }
+        self.files.push(path.to_path_buf());
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let v: Value = serde_json::from_str(&strip_jsonc(&text))
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -485,4 +489,131 @@ pub fn find_js_config(start: &Path) -> Option<PathBuf> {
             .map(|x| d.join(format!("oxlint.config.{x}")))
             .find(|p| p.is_file())
     })
+}
+
+fn rule_name(raw: &str, prefixes: &[String]) -> String {
+    match raw.split_once('/') {
+        Some((p, n)) if p == "vue" || prefixes.iter().any(|x| x == p) => n.to_string(),
+        _ => raw.to_string(),
+    }
+}
+
+/// Rules for `file` under `cfg`, then the command line's `-A/-W/-D` (`cli`; `all` = every rule).
+pub fn effective_rules(
+    cfg: &Config,
+    file: &Path,
+    cli: &[(String, Option<Severity>)],
+) -> Vec<(String, RuleSetting)> {
+    let mut rules = cfg.rules_for(file);
+    for (raw, sev) in cli {
+        let name = rule_name(raw, &cfg.prefixes);
+        if name == "all" {
+            for d in crate::rules::ALL {
+                rules.retain(|(n, _)| n != d.name);
+                rules.push((
+                    d.name.to_string(),
+                    RuleSetting {
+                        severity: *sev,
+                        options: Vec::new(),
+                    },
+                ));
+            }
+            continue;
+        }
+        let opts = rules
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, s)| s.options.clone())
+            .unwrap_or_default();
+        rules.retain(|(n, _)| *n != name);
+        rules.push((
+            name,
+            RuleSetting {
+                severity: *sev,
+                options: opts,
+            },
+        ));
+    }
+    rules
+}
+
+/// Configs by file: `-c` (one for all), or the nearest config of each file (oxlint nested configs;
+/// a nested config replaces its parents, it is not merged with them).
+pub struct Configs {
+    pub cwd: PathBuf,
+    fixed: Option<usize>,
+    pub list: Vec<Config>,
+    pub by_path: HashMap<PathBuf, usize>,
+    by_dir: HashMap<PathBuf, usize>,
+    /// An `oxlint.config.*` found where no JSON config was (we cannot read it).
+    pub js_config: Option<PathBuf>,
+    /// Warnings of the configs loaded since the caller last took them.
+    pub warnings: Vec<String>,
+}
+
+impl Configs {
+    /// `fixed`: one config for all files (`-c`); `nested: false`: only the one for `cwd`.
+    pub fn new(fixed: Option<&Path>, nested: bool, cwd: &Path) -> Result<Configs, String> {
+        let mut c = Configs {
+            cwd: cwd.to_path_buf(),
+            fixed: None,
+            list: Vec::new(),
+            by_path: HashMap::new(),
+            by_dir: HashMap::new(),
+            js_config: None,
+            warnings: Vec::new(),
+        };
+        if let Some(p) = fixed {
+            c.fixed = Some(c.load(Some(absolute(p)))?);
+        } else if !nested {
+            c.fixed = Some(c.for_dir(cwd)?);
+        }
+        Ok(c)
+    }
+
+    fn load(&mut self, path: Option<PathBuf>) -> Result<usize, String> {
+        let key = path.clone().unwrap_or_default();
+        if let Some(&i) = self.by_path.get(&key) {
+            return Ok(i);
+        }
+        let cfg = match &path {
+            Some(p) => Config::load(p)?,
+            None => Config::empty(),
+        };
+        self.warnings.extend(cfg.warnings.iter().cloned());
+        self.list.push(cfg);
+        self.by_path.insert(key, self.list.len() - 1);
+        Ok(self.list.len() - 1)
+    }
+
+    /// Config for files in `dir` (absolute).
+    pub fn for_dir(&mut self, dir: &Path) -> Result<usize, String> {
+        if let Some(i) = self.fixed {
+            return Ok(i);
+        }
+        if let Some(&i) = self.by_dir.get(dir) {
+            return Ok(i);
+        }
+        let found = find_config(dir);
+        if found.is_none() && self.js_config.is_none() {
+            self.js_config = find_js_config(dir);
+        }
+        let i = self.load(found)?;
+        self.by_dir.insert(dir.to_path_buf(), i);
+        Ok(i)
+    }
+
+    /// Every config file read so far (loaded configs and their `extends`).
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        self.list
+            .iter()
+            .flat_map(|c| &c.files)
+            .map(PathBuf::as_path)
+    }
+
+    /// The config `--print-config` shows (the one for the current directory).
+    pub fn for_cwd(&mut self) -> Result<usize, String> {
+        let cwd = self.cwd.clone();
+        self.for_dir(&cwd)
+    }
 }

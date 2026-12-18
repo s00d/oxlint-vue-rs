@@ -7,12 +7,14 @@ use crate::utils::tpl_valid::body_directives;
 
 fn uses_iteration_var(doc: &Document, for_el: &Element, key: &Attribute) -> bool {
     directive_value(doc, key).is_some_and(|c| {
-        c.references.iter().any(|r| {
-            for_el
-                .variables
-                .iter()
-                .any(|v| v.kind == VariableKind::VFor && v.name == r.name)
-        })
+        // The names once (a scan of the variables per reference is quadratic).
+        let names: std::collections::HashSet<&str> = for_el
+            .variables
+            .iter()
+            .filter(|v| v.kind == VariableKind::VFor)
+            .map(|v| v.name.as_str())
+            .collect();
+        c.references.iter().any(|r| names.contains(r.name.as_str()))
     })
 }
 

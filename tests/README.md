@@ -11,11 +11,13 @@ corpus tests are fast in debug too. Run one area with `cargo nextest run -E 'tes
 |---|---|---|
 | `model_project.rs` | model (proptest) | Random action sequences on a project: files in many dirs, root rules in every severity spelling, `overrides` globs, gitignore `ignorePatterns`, a nested config, invalid settings, JSONC noise (comments, trailing commas, EOF comment); runs with paths, `-D`/`-A`, `--disable-nested-config`, `--max-warnings 0`, `--fix`. The model predicts every report (file, rule, severity), the exit code and file contents after `--fix`. |
 | `model_directives.rs` | model (proptest) | Random `<script>` / `<template>` files of reporting lines and disable comments (block, line, next-line, enable; all rules, `vue/`, `vue-rs/`, other rule, other plugin, lists; `-- why`; `eslint-` / `oxlint-`), with and without `--no-inline-config`. The model predicts the reported lines. |
+| `model_lsp_text.rs` | model (proptest) | LSP text geometry on random text (ASCII, Cyrillic, emoji, `\n` / `\r\n` / `\r`, BOM): offset → position (UTF-8 / UTF-16) is the model's and round-trips; the minimal edit applied gives the new text and never splits a character or CRLF. |
 | `fix_safety.rs` | stories | What `--fix` must not break: rendered whitespace, attribute values, Vue compile rules, comments, line endings, convergence. Every fix step checks the fix invariants and that a second `--fix` is a no-op. |
 | `eslint_parity.rs` | stories | Report positions and syntax as ESLint + eslint-plugin-vue give them. |
 | `component_analysis.rs` | stories | Declared / defined / used properties, refs, props. |
 | `directives.rs` | stories | Template directive forms, descriptions, unused-directive reports. |
-| `cli.rs` | stories | Paths, file handling of `--fix`, formats, broken input. |
+| `cli.rs` | stories | Paths, file handling of `--fix`, formats, broken input, `--stdin-filename`, JSON fix / suggestion edits. |
+| `lsp.rs` | stories | Language server (`Server` driven directly; CLI JSON / `--fix` as oracle): diagnostics in UTF-8 / UTF-16, coalesced changes, quick fixes, suggestions, fix all, stale versions, config changes, broken config, ignores, close; stdio: open, shutdown / exit, stdin EOF. |
 | `config.rs` | stories | Plugin aliases, `extends`, misnamed keys, settings rules, JS configs. |
 | `oxlint.rs` | stories | Running next to oxlint (fake binary). |
 | `presets.rs` | stories | Shipped presets. |
@@ -24,11 +26,10 @@ corpus tests are fast in debug too. Run one area with `cargo nextest run -E 'tes
 | `robustness.rs` | corpus | No rule panics on any input, whole or cut. |
 
 Rules: one story per test with a Given / When / Then doc comment; compare report positions, rule
-ids, exit codes and file contents, not message texts; a new regression is a new step or story, a
-surviving mutant is closed by extending a model or story, never by a one-function test.
+ids, exit codes and file contents, not message texts; a new regression is a new step or story, never a
+one-function test.
 
-Per-test timeouts: `.config/nextest.toml` (`cargo nextest run`). Mutation testing is local only, one
-scoped run at a time: see [docs/mutation.md](../docs/mutation.md).
+Per-test timeouts: `.config/nextest.toml` (`cargo nextest run`).
 
 ## Inventory (rewrite of 2026-11)
 
@@ -64,5 +65,5 @@ Every behaviour of the previous tests and where it is checked now.
 | `fixes::*` (24 regressions) | fix regressions | `fix_safety.rs` (same inputs and outputs, now with invariants and re-fix) |
 | `fixes::every_fix_on_upstream_inputs` | fix corpus | `fix_corpus.rs` |
 | `regressions::*` (20) | ESLint-verified positions | `eslint_parity.rs`, `component_analysis.rs`, `fix_safety.rs` |
-| `src/utils/{casing,regexp,esquery,tpl_valid}`, `src/parser/script.rs`, rule helpers (`sort_keys`, `no_unsupported_features`, `prefer_template`, `object_shorthand`, `no_duplicate_class_names`, `static_class_names_order`, `no_loss_of_precision`) | helper functions | through the rules using them: `upstream.rs` corpus, `eslint_parity` (esquery), `fix_safety` (class dedupe); checked with `cargo mutants` |
+| `src/utils/{casing,regexp,esquery,tpl_valid}`, `src/parser/script.rs`, rule helpers (`sort_keys`, `no_unsupported_features`, `prefer_template`, `object_shorthand`, `no_duplicate_class_names`, `static_class_names_order`, `no_loss_of_precision`) | helper functions | through the rules using them: `upstream.rs` corpus, `eslint_parity` (esquery), `fix_safety` (class dedupe) |
 | `upstream`, `parser_fixtures`, `robustness` | corpus | unchanged |

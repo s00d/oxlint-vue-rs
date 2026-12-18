@@ -1,0 +1,6 @@
+{
+  "rules": {
+    "vue-rs/html-self-closing": "warn",
+    "vue-rs/no-child-content": "error"
+  }
+}

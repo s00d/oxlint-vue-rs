@@ -12,7 +12,7 @@ use crate::rule::{Ctx, Rule, RuleOptions, fmt_msg};
 use crate::utils::js;
 use crate::utils::template::template_expr_containers;
 use crate::utils::tpl_analysis::{
-    Mutation, MutationKind, Nodes, Tree, find_mutating, innermost_vue, member_kind_name,
+    Mutation, MutationKind, Nodes, Tree, find_mutating, VueScopes, member_kind_name,
     module_bindings, vue_define,
 };
 use crate::utils::tpl_misc::{body_attributes, is_this};
@@ -202,6 +202,7 @@ impl Rule for NoMutatingProps {
             }
             // `this.<prop>` mutations inside Vue objects.
             let vue_ids: HashSet<NodeId> = vue_props.keys().copied().collect();
+            let scopes = VueScopes::new(sem, &vue_ids);
             for n in sem.nodes().iter() {
                 let obj: &Expression = match n.kind() {
                     AstKind::StaticMemberExpression(m) => &m.object,
@@ -213,7 +214,7 @@ impl Rule for NoMutatingProps {
                 {
                     continue;
                 }
-                let Some(v) = innermost_vue(sem, &vue_ids, n.id()) else { continue };
+                let Some(v) = scopes.innermost(n.id()) else { continue };
                 let Some(name) = member_kind_name(&n.kind()) else { continue };
                 if vue_props[&v].set.contains(&name) {
                     self.verify_mutating(ctx, sem, n.id(), &name, false);
@@ -232,9 +233,15 @@ impl Rule for NoMutatingProps {
         };
         for c in template_expr_containers(doc) {
             let nodes = Nodes::of(c);
+            // Free references' spans once per container (a scan of them per identifier is quadratic).
+            let free: HashSet<Span> = c
+                .references
+                .iter()
+                .filter(|r| r.variable.is_none())
+                .map(|r| r.span)
+                .collect();
             let vm_ref = |i: usize| -> bool {
-                matches!(nodes.kinds[i], AstKind::IdentifierReference(id)
-                    if c.references.iter().any(|r| r.variable.is_none() && r.span == id.span))
+                matches!(nodes.kinds[i], AstKind::IdentifierReference(id) if free.contains(&id.span))
             };
             for i in 0..nodes.kinds.len() {
                 match nodes.kinds[i] {

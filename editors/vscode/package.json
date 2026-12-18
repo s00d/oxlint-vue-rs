@@ -1,0 +1,127 @@
+{
+  "name": "oxlint-vue-rs",
+  "displayName": "Oxlint Vue (oxlint-vue-rs + oxlint + oxfmt)",
+  "description": "eslint-plugin-vue rules (oxlint-vue-rs), oxlint and oxfmt in one extension: problems, quick fixes, fix all, formatting.",
+  "version": "0.2.0",
+  "publisher": "s00d",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/s00d/oxlint-vue-rs"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Linters",
+    "Formatters"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Runs binaries from the project's node_modules."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "oxlintVueRs.restart",
+        "title": "Oxlint Vue: Restart"
+      },
+      {
+        "command": "oxlintVueRs.showOutput",
+        "title": "Oxlint Vue: Show Output"
+      },
+      {
+        "command": "oxlintVueRs.showStatus",
+        "title": "Oxlint Vue: Show Status"
+      }
+    ],
+    "codeActions": [
+      {
+        "languages": ["vue"],
+        "actions": {
+          "kind": "source.fixAll.oxlint-vue-rs",
+          "title": "Fix all vue-rs problems",
+          "description": "Apply every vue-rs fix, as oxlint-vue-rs --fix (e.g. in editor.codeActionsOnSave)."
+        }
+      }
+    ],
+    "configuration": {
+      "title": "Oxlint Vue",
+      "properties": {
+        "oxlintVueRs.vueRs.enable": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "scope": "resource",
+          "description": "Vue rules (oxlint-vue-rs --lsp) in .vue files. auto: on when the binary is found."
+        },
+        "oxlintVueRs.vueRs.path": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Path to the oxlint-vue-rs binary (relative to the workspace folder). Empty: node_modules, then PATH."
+        },
+        "oxlintVueRs.oxlint.enable": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "scope": "resource",
+          "description": "oxlint language server (oxlint --lsp). auto: on when node_modules/oxlint is found (in the workspace folder or above, up to the repository root: .git/.hg)."
+        },
+        "oxlintVueRs.oxlint.path": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Path to oxlint (relative to the workspace folder): a native executable, or a JS file run with Node. Empty: node_modules/oxlint's bin."
+        },
+        "oxlintVueRs.oxfmt.enable": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "scope": "resource",
+          "description": "oxfmt formatter (oxfmt --lsp). auto: on when node_modules/oxfmt is found (in the workspace folder or above, up to the repository root: .git/.hg)."
+        },
+        "oxlintVueRs.nodePath": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Node used to run oxlint and oxfmt (they are JS): a real node executable (a name on PATH or a path), not a .cmd shim. Empty: VS Code's own Node."
+        },
+        "oxlintVueRs.oxfmt.path": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Path to oxfmt (relative to the workspace folder): a native executable, or a JS file run with Node. Empty: node_modules/oxfmt's bin."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "typecheck": "tsc --noEmit",
+    "pretest": "node esbuild.mjs && npm ci --prefix test/fixture-ox --no-audit --no-fund",
+    "test": "vscode-test",
+    "test:docker": "sh test/docker/run.sh",
+    "package": "node esbuild.mjs --production && vsce package --no-dependencies"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.91.0",
+    "@vscode/test-cli": "^0.0.16",
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  }
+}

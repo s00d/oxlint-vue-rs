@@ -1,6 +1,8 @@
 //! Port of vue-eslint-parser `src/template/index.ts`: directive key parsing, directive values,
 //! mustaches, dynamic arguments, v-bind same-name shorthand.
 
+use std::collections::HashMap;
+
 use oxc::span::Span;
 
 use super::html::{is_script_setup, is_ts_lang};
@@ -450,24 +452,83 @@ impl<'a, 'g> Converter<'a, 'g> {
     }
 }
 
-/// Resolve container references to element variables (`resolveReferences`).
+/// Resolve container references to element variables (`resolveReferences`): the innermost
+/// element (itself, then its ancestors) declaring the name, its first such variable. One walk down
+/// the tree with a name → declarations stack; a walk up the ancestors per reference is quadratic
+/// on deep nesting.
 pub(super) fn resolve_references(elements: &[Element], exprs: &mut [ExprContainer]) {
-    for c in exprs.iter_mut() {
-        let start = match c.parent {
-            ExprParent::Element(e) => e,
-            ExprParent::DirectiveValue(e, _) | ExprParent::DirectiveArgument(e, _) => Some(e),
-        };
-        for r in &mut c.references {
-            let mut cur = start;
-            'outer: while let Some(e) = cur {
-                let el = &elements[e.0 as usize];
-                for (i, v) in el.variables.iter().enumerate() {
-                    if v.name == r.name {
-                        r.variable = Some((e, i as u32));
-                        break 'outer;
-                    }
+    let start = |c: &ExprContainer| match c.parent {
+        ExprParent::Element(e) => e,
+        ExprParent::DirectiveValue(e, _) | ExprParent::DirectiveArgument(e, _) => Some(e),
+    };
+    // Element → its containers.
+    let mut by_element: Vec<Vec<usize>> = vec![Vec::new(); elements.len()];
+    for (ci, c) in exprs.iter().enumerate() {
+        if let Some(e) = start(c)
+            && !c.references.is_empty()
+        {
+            by_element[e.0 as usize].push(ci);
+        }
+    }
+    let mut scope: HashMap<&str, Vec<(ElementId, u32)>> = HashMap::new();
+    let mut visited = vec![false; elements.len()];
+    // (element, leaving): iterative, nesting depth is unbounded.
+    let mut stack: Vec<(ElementId, bool)> = elements
+        .iter()
+        .rev()
+        .filter(|e| e.parent.is_none())
+        .map(|e| (e.id, false))
+        .collect();
+    while let Some((id, leaving)) = stack.pop() {
+        let el = &elements[id.0 as usize];
+        if leaving {
+            for v in &el.variables {
+                if let Some(ds) = scope.get_mut(v.name.as_str()) {
+                    ds.pop();
                 }
-                cur = el.parent;
+            }
+            continue;
+        }
+        visited[id.0 as usize] = true;
+        // Reversed: the element's first variable of a name ends on top.
+        for (i, v) in el.variables.iter().enumerate().rev() {
+            scope
+                .entry(v.name.as_str())
+                .or_default()
+                .push((id, i as u32));
+        }
+        for &ci in &by_element[id.0 as usize] {
+            for r in &mut exprs[ci].references {
+                if let Some(&d) = scope.get(r.name.as_str()).and_then(|ds| ds.last()) {
+                    r.variable = Some(d);
+                }
+            }
+        }
+        stack.push((id, true));
+        for c in el.children.iter().rev() {
+            if let Child::Element(ch) = c {
+                stack.push((*ch, false));
+            }
+        }
+    }
+    // Elements outside the tree walk (none expected): the walk up the ancestors.
+    for (e, cis) in by_element.iter().enumerate() {
+        if visited[e] {
+            continue;
+        }
+        for &ci in cis {
+            for r in &mut exprs[ci].references {
+                let mut cur = Some(ElementId(e as u32));
+                'outer: while let Some(e) = cur {
+                    let el = &elements[e.0 as usize];
+                    for (i, v) in el.variables.iter().enumerate() {
+                        if v.name == r.name {
+                            r.variable = Some((e, i as u32));
+                            break 'outer;
+                        }
+                    }
+                    cur = el.parent;
+                }
             }
         }
     }

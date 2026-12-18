@@ -22,6 +22,9 @@ pub struct Ext<'a> {
     /// visitor rules only).
     roots: Vec<u32>,
     pub lines: &'a LineIndex,
+    /// [`Ext::node_by_index`] index, built on first use: store token starts (ascending) and the
+    /// node each one falls in.
+    owners: std::cell::OnceCell<(Vec<u32>, Vec<u32>)>,
 }
 
 pub struct Report {
@@ -253,6 +256,7 @@ impl<'a> Ext<'a> {
             root,
             roots,
             lines: ctx.file.lines,
+            owners: std::cell::OnceCell::new(),
         })
     }
 
@@ -319,8 +323,56 @@ impl<'a> Ext<'a> {
             .collect()
     }
 
-    /// `sourceCode.getNodeByRangeIndex(index)` over the template body.
+    /// `sourceCode.getNodeByRangeIndex(index)` over the template body. A token start is looked
+    /// up in an index (one descent per call is quadratic on deep nesting).
     pub fn node_by_index(&self, index: u32) -> Option<u32> {
+        let (starts, owners) = self.owners.get_or_init(|| self.index_owners());
+        let i = starts.partition_point(|&s| s < index);
+        if starts.get(i) == Some(&index) {
+            return (owners[i] != NONE).then_some(owners[i]);
+        }
+        self.descend_to(index)
+    }
+
+    /// The node of each token start, as [`Ext::descend_to`] finds it: nodes after their children
+    /// (in child order, then the roots in order) claim the starts in their range not claimed yet.
+    fn index_owners(&self) -> (Vec<u32>, Vec<u32>) {
+        let starts: Vec<u32> = (0..self.store.len() as u32).map(|t| self.tr(t).0).collect();
+        let mut owners = vec![NONE; starts.len()];
+        // Skip pointers: `next[i]` leads to the first unclaimed start at or after `i`.
+        let mut next: Vec<usize> = (0..=starts.len()).collect();
+        let find = |next: &mut Vec<usize>, mut i: usize| {
+            while next[i] != i {
+                next[i] = next[next[i]];
+                i = next[i];
+            }
+            i
+        };
+        let mut stack: Vec<(u32, bool)> = self.roots.iter().rev().map(|&r| (r, false)).collect();
+        let mut kids = Vec::new();
+        while let Some((n, done)) = stack.pop() {
+            if !done {
+                stack.push((n, true));
+                kids.clear();
+                kids.extend(self.tree.child_iter(n));
+                stack.extend(kids.iter().rev().map(|&c| (c, false)));
+                continue;
+            }
+            let (s, e) = self.range(n);
+            let hi = starts.partition_point(|&x| x < e);
+            let mut i = find(&mut next, starts.partition_point(|&x| x < s));
+            while i < hi {
+                owners[i] = n;
+                next[i] = i + 1;
+                i = find(&mut next, i + 1);
+            }
+        }
+        (starts, owners)
+    }
+
+    /// The deepest node whose range holds `index`: the first such root, then its first such
+    /// child, and so on.
+    fn descend_to(&self, index: u32) -> Option<u32> {
         let mut cur = *self
             .roots
             .iter()
@@ -428,9 +480,7 @@ impl<'a> Ext<'a> {
     }
     /// `sourceCode.getCommentsInside(node)`.
     pub fn has_comments_inside(&self, r: (u32, u32)) -> bool {
-        self.store
-            .fwd(r.0 as i64, r.1 as i64, true)
-            .any(|t| self.store.tok(t).comment)
+        self.store.comment_within(r.0 as i64, r.1 as i64)
     }
 
     /// `sourceCode.isSpaceBetween(first, second)` (ranges of nodes or tokens).

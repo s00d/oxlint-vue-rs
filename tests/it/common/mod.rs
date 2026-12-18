@@ -14,6 +14,15 @@ pub use serde_json::{Value, json};
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_oxlint-vue-rs");
 
+/// A `.vue` file with an interpolation nested `n` parens deep.
+pub fn deep(n: usize) -> String {
+    format!(
+        "<template><div>{{{{ {}a{} }}}}</div></template>\n",
+        "(".repeat(n),
+        ")".repeat(n)
+    )
+}
+
 /// A temp project directory, removed on drop.
 pub struct Project(pub PathBuf);
 

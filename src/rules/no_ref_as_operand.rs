@@ -10,7 +10,7 @@ use oxc::span::{GetSpan, Span};
 use crate::rule::{Ctx, Fix, Rule, RuleOptions, fmt_msg};
 use crate::utils::js;
 use crate::utils::ref_object_references::{RefObjectReferences, extract_ref_object_references};
-use crate::utils::tpl_analysis::{emit_setup, innermost_vue, name_param};
+use crate::utils::tpl_analysis::{emit_setup, VueScopes, name_param};
 use crate::utils::vue_component as vc;
 
 pub fn create(_opts: &RuleOptions) -> Option<Box<dyn Rule>> {
@@ -97,6 +97,7 @@ impl Rule for NoRefAsOperand {
         let c = Checker { refs: &refs, sem };
         let setup = emit_setup(file, false, true);
         let vue_ids: HashSet<NodeId> = vc::vue_objects(file).iter().map(|o| o.node_id()).collect();
+        let scopes = VueScopes::new(sem, &vue_ids);
         for n in sem.nodes().iter() {
             match n.kind() {
                 AstKind::IdentifierReference(id) => {
@@ -141,7 +142,7 @@ impl Rule for NoRefAsOperand {
                     let mut hit = vc::in_script_setup(file, call.span)
                         && setup.program.as_ref().is_some_and(|(s, e)| call.span.start >= *s && e.matches(call));
                     if !hit
-                        && let Some(v) = innermost_vue(sem, &vue_ids, n.id())
+                        && let Some(v) = scopes.innermost(n.id())
                     {
                         hit = setup.vue.get(&v).is_some_and(|e| e.matches(call));
                     }

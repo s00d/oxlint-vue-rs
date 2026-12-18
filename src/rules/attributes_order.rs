@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use oxc::span::Span;
+
 use crate::ast::*;
 use crate::rule::{Ctx, Fix, Rule, RuleOptions, Suggestion};
 use crate::utils::tpl_style::key_span;
@@ -103,53 +105,76 @@ impl R {
     }
 
     /// `node` / `prev` are indices into the start tag's attributes.
-    fn report(ctx: &mut Ctx, doc: &Document, attrs: &[Attribute], node: usize, prev: usize) {
+    fn report(ctx: &mut Ctx, doc: &Document, tag: &Tag, node: usize, prev: usize) {
+        let attrs = tag.attrs;
         let cur_text = doc.slice(key_span(&attrs[node]));
         let prev_text = doc.slice(key_span(&attrs[prev]));
         let n = &attrs[node];
+        // `node` moves before `prev..node`, the attributes it must stay on the same side of
+        // (`v-bind` objects for an attribute; attributes and objects for an object) move up first.
+        let node_obj = is_vbind_object(Some(n));
+        let node_attr = !node_obj && is_attr_or_bind_or_model(Some(n));
         let is_move_up = |i: usize| -> bool {
             let a = Some(&attrs[i]);
-            if is_vbind_object(Some(n)) {
+            if node_obj {
                 is_attr_or_bind_or_model(a)
-            } else if is_attr_or_bind_or_model(Some(n)) {
+            } else if node_attr {
                 is_vbind_object(a)
             } else {
                 false
             }
         };
-        let previous: Vec<usize> = (prev..node).collect();
-        let mut moves: Vec<usize> = vec![node];
-        for &i in &previous {
-            if is_move_up(i) {
-                moves.insert(0, i);
-            } else {
-                moves.push(i);
-            }
-        }
-        let edits: Vec<Fix> = moves
-            .iter()
-            .enumerate()
-            .map(|(k, &m)| {
-                let target = previous.get(k).copied().unwrap_or(node);
-                Fix::replace(attrs[target].span, doc.slice(attrs[m].span))
-            })
-            .collect();
         // Attributes written without whitespace between them (`a="1"b="2"`, a parse error) would merge
         // into one once their texts are swapped.
-        let glued = (prev..node).any(|i| attrs[i].span.end >= attrs[i + 1].span.start);
-        let fix = (!glued).then(|| Fix::merge(doc.source, edits)).flatten();
-        // isVBindObjectOverrideChanged(before, after)
-        let mut before = previous.clone();
-        before.push(node);
-        let pos_after = |x: usize| moves.iter().position(|&m| m == x);
-        let suggest = before.iter().enumerate().any(|(oi, &o)| {
-            is_vbind_object(Some(&attrs[o]))
-                && before.iter().enumerate().any(|(ai, &a)| {
-                    is_attr_or_bind_or_model(Some(&attrs[a]))
-                        && !is_vbind_object(Some(&attrs[a]))
-                        && (ai < oi) != (pos_after(a) < pos_after(o))
-                })
-        });
+        let glued = tag.glued[node] > tag.glued[prev];
+        // The fix rewrites `prev..=node` with the same text length: past the fix budget it is not
+        // built (each report's fix spans the whole range, quadratic on a long tag).
+        let cost = (attrs[node].span.end - attrs[prev].span.start) as usize;
+        let fix = if glued || !ctx.fix_room(cost) {
+            None
+        } else {
+            // Moved-up attributes go to the front in reverse order, then `node`, then the rest.
+            let (mut ups, mut rest) = (Vec::new(), Vec::new());
+            for i in prev..node {
+                if is_move_up(i) {
+                    ups.push(i);
+                } else {
+                    rest.push(i);
+                }
+            }
+            let moves = ups
+                .iter()
+                .rev()
+                .copied()
+                .chain(std::iter::once(node))
+                .chain(rest);
+            // The k-th slot of `prev..=node` gets the k-th moved text, the source between slots
+            // kept: `Fix::merge` of one edit per slot, written at once.
+            let (start, end) = (attrs[prev].span.start, attrs[node].span.end);
+            let mut text = String::with_capacity(cost);
+            let mut pos = start;
+            for (slot, m) in (prev..=node).zip(moves) {
+                let target = attrs[slot].span;
+                text.push_str(&doc.source[pos as usize..target.start as usize]);
+                text.push_str(doc.slice(attrs[m].span));
+                pos = target.end;
+            }
+            Some(Fix::replace(Span::new(start, end), text))
+        };
+        // isVBindObjectOverrideChanged(before, after): some (`v-bind` object, attribute) pair of
+        // `prev..=node` changes order. With `node` an attribute, the objects of `prev..node` move
+        // before all of it: changed when an attribute there comes before an object. With `node`
+        // an object, the attributes and objects of `prev..node` reverse: changed when there is one
+        // of each. Otherwise nothing of the pairs moves. O(1) from the tag's tables (a comparison
+        // per pair is cubic on a long tag).
+        let suggest = if node_attr {
+            tag.next_attr[prev] < tag.last_obj_before[node].map_or(0, |o| o + 1)
+                && tag.last_obj_before[node].is_some_and(|o| o >= prev)
+        } else if node_obj {
+            tag.objs[node] > tag.objs[prev] && tag.attr_count[node] > tag.attr_count[prev]
+        } else {
+            false
+        };
         let msg = format!("Attribute \"{cur_text}\" should go before \"{prev_text}\".");
         if suggest {
             let sugg = fix
@@ -169,6 +194,51 @@ impl R {
     }
 }
 
+/// One start tag's attributes with prefix tables over their indices, for O(1) checks of a range
+/// `prev..node` per report.
+struct Tag<'e> {
+    attrs: &'e [Attribute],
+    /// `[i]`: `v-bind` objects among `attrs[..i]`.
+    objs: Vec<u32>,
+    /// `[i]`: attributes (plain, `v-bind`, `v-model`; objects not) among `attrs[..i]`.
+    attr_count: Vec<u32>,
+    /// `[i]`: glued pairs (`attrs[j]` ends where `attrs[j + 1]` starts or later) with `j < i`.
+    glued: Vec<u32>,
+    /// `[i]`: the first attribute (as `attr_count`) at or after `i`; `attrs.len()` when none.
+    next_attr: Vec<usize>,
+    /// `[i]`: the last `v-bind` object before `i`.
+    last_obj_before: Vec<Option<usize>>,
+}
+
+impl<'e> Tag<'e> {
+    fn new(attrs: &'e [Attribute]) -> Self {
+        let n = attrs.len();
+        let is_obj = |i: usize| is_vbind_object(Some(&attrs[i]));
+        let is_attr = |i: usize| !is_obj(i) && is_attr_or_bind_or_model(Some(&attrs[i]));
+        let (mut objs, mut attr_count, mut glued) = (vec![0; n + 1], vec![0; n + 1], vec![0; n + 1]);
+        let mut last_obj_before = vec![None; n + 1];
+        for i in 0..n {
+            objs[i + 1] = objs[i] + u32::from(is_obj(i));
+            attr_count[i + 1] = attr_count[i] + u32::from(is_attr(i));
+            let g = i + 1 < n && attrs[i].span.end >= attrs[i + 1].span.start;
+            glued[i + 1] = glued[i] + u32::from(g);
+            last_obj_before[i + 1] = if is_obj(i) { Some(i) } else { last_obj_before[i] };
+        }
+        let mut next_attr = vec![n; n + 1];
+        for i in (0..n).rev() {
+            next_attr[i] = if is_attr(i) { i } else { next_attr[i + 1] };
+        }
+        Self {
+            attrs,
+            objs,
+            attr_count,
+            glued,
+            next_attr,
+            last_obj_before,
+        }
+    }
+}
+
 impl Rule for R {
     fn run(&self, ctx: &mut Ctx) {
         let Some(doc) = ctx.doc() else { return };
@@ -184,15 +254,23 @@ impl Rule for R {
                                 && !is_attr_or_bind_or_model(all.get(i + 1))))
                 })
                 .collect();
+            // `filtered` index → the first later attribute (not a `v-bind` object), one backward pass
+            // (a forward scan per `v-bind` object is quadratic).
+            let mut next_attr: Vec<Option<usize>> = vec![None; filtered.len()];
+            let mut after: Option<usize> = None;
+            for fi in (0..filtered.len()).rev() {
+                next_attr[fi] = after;
+                let a = Some(&all[filtered[fi]]);
+                if is_attr_or_bind_or_model(a) && !is_vbind_object(a) {
+                    after = Some(filtered[fi]);
+                }
+            }
             let position_at = |fi: usize| -> Option<usize> {
                 let a = &all[filtered[fi]];
-                if is_vbind_object(Some(a)) {
-                    for &ni in &filtered[fi + 1..] {
-                        let next = &all[ni];
-                        if is_attr_or_bind_or_model(Some(next)) && !is_vbind_object(Some(next)) {
-                            return self.position(next);
-                        }
-                    }
+                if is_vbind_object(Some(a))
+                    && let Some(ni) = next_attr[fi]
+                {
+                    return self.position(&all[ni]);
                 }
                 self.position(a)
             };
@@ -202,6 +280,7 @@ impl Rule for R {
             if list.len() <= 1 {
                 continue;
             }
+            let tag = Tag::new(all);
             let (mut prev, mut prev_pos) = list[0];
             for &(cur, pos) in &list[1..] {
                 let mut valid = prev_pos <= pos;
@@ -225,7 +304,7 @@ impl Rule for R {
                     prev = cur;
                     prev_pos = pos;
                 } else {
-                    R::report(ctx, doc, all, cur, prev);
+                    R::report(ctx, doc, &tag, cur, prev);
                 }
             }
         }

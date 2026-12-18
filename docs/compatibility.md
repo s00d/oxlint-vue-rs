@@ -88,7 +88,6 @@ ESLint is); oxlint-vue its 25 template rules plus oxlint's defaults. Single-thre
 - `tests/it/robustness.rs`: every rule over all ~5900 distinct upstream inputs and parser fixtures, whole and cut
   at 7 points, as `.vue` (JS and TS) and `.js` — no panics.
 - `--fix` on copies of the corpora converges (a re-run reports nothing fixable).
-- Mutation testing (`cargo mutants`), see [mutation.md](mutation.md).
 
 ## 5. Deliberate differences from eslint-plugin-vue
 

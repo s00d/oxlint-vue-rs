@@ -2,7 +2,7 @@
 
 use oxc::ast::ast::Expression;
 
-use crate::ast::{VExpression, VariableKind};
+use crate::ast::{Attribute, ElementId, VExpression, VariableKind};
 use crate::rule::{Ctx, Rule, RuleOptions, fmt_msg};
 use crate::utils::js::skip_parens;
 use crate::utils::template::{directive_value, value_span};
@@ -15,12 +15,27 @@ struct R {
 impl Rule for R {
     fn run(&self, ctx: &mut Ctx) {
         let Some(doc) = ctx.doc() else { return };
+        // Per element, once (a scan of its attributes per `v-if` is quadratic on repeated ones).
+        let mut last: Option<(ElementId, Option<&Attribute>)> = None;
         for (e, _, a, _) in body_directives(doc, "if") {
-            let Some(vfor) = e.directive("for", None) else { continue };
+            let vfor = match last {
+                Some((id, f)) if id == e.id => f,
+                _ => {
+                    let f = e.directive("for", None);
+                    last = Some((e.id, f));
+                    f
+                }
+            };
+            let Some(vfor) = vfor else { continue };
             let uses = directive_value(doc, a).is_some_and(|c| {
-                c.references.iter().any(|r| {
-                    e.variables.iter().any(|v| v.name == r.name && v.kind == VariableKind::VFor)
-                })
+                // The names once (a scan of the variables per reference is quadratic).
+                let names: std::collections::HashSet<&str> = e
+                    .variables
+                    .iter()
+                    .filter(|v| v.kind == VariableKind::VFor)
+                    .map(|v| v.name.as_str())
+                    .collect();
+                c.references.iter().any(|r| names.contains(r.name.as_str()))
             });
             if !uses {
                 ctx.report(a.span, "This 'v-if' should be moved to the wrapper element.");

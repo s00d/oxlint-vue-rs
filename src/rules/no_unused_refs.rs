@@ -1,6 +1,6 @@
 //! vue/no-unused-refs
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use oxc::ast::AstKind;
 use oxc::ast::ast::*;
@@ -202,10 +202,15 @@ impl Rule for NoUnusedRefs {
                 continue;
             }
             let nodes = Nodes::of(c);
+            // Identifier span → its first node, once per container (a scan per reference is quadratic).
+            let mut ident_at: HashMap<Span, usize> = HashMap::new();
+            for (i, k) in nodes.kinds.iter().enumerate() {
+                if let AstKind::IdentifierReference(id) = k {
+                    ident_at.entry(id.span).or_insert(i);
+                }
+            }
             for r in c.references.iter().filter(|r| r.variable.is_none() && r.name == "$refs") {
-                let Some(i) = nodes.kinds.iter().position(
-                    |k| matches!(k, AstKind::IdentifierReference(id) if id.span == r.span),
-                ) else {
+                let Some(&i) = ident_at.get(&r.span) else {
                     continue;
                 };
                 let mut cur = i;

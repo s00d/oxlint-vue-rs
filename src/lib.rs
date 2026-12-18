@@ -3,6 +3,7 @@
 pub mod ast;
 pub mod config;
 pub mod directives;
+pub mod lsp;
 pub mod parser;
 pub mod rule;
 pub mod rules;
@@ -10,13 +11,19 @@ pub mod utils;
 
 use std::path::Path;
 
+use config::{Config, RuleSetting};
+
 use oxc::allocator::Allocator;
 use oxc::parser::{ParseOptions, Parser, config::TokensParserConfig};
 use oxc::semantic::SemanticBuilder;
 use oxc::span::{SourceType, Span};
 use serde_json::Value;
 
-pub use rule::{Ctx, Diagnostic, Fix, LintFile, Rule, RuleDef, RuleOptions, ScriptBlock, Severity};
+use rule::FixBudget;
+pub use rule::{
+    Ctx, Diagnostic, FIX_TEXT_BUDGET, Fix, LintFile, Rule, RuleDef, RuleOptions, ScriptBlock,
+    Severity,
+};
 
 /// Line starts + UTF-16 aware column conversion (ESLint reports UTF-16 columns).
 pub struct LineIndex {
@@ -236,6 +243,18 @@ pub fn lint_source(
     opts: &FileOptions,
     rules: &[ConfiguredRule],
 ) -> Vec<Diagnostic> {
+    lint_budgeted(source, path, opts, rules, FIX_TEXT_BUDGET).0
+}
+
+/// [`lint_source`] keeping at most `budget` bytes of fix and suggestion text; `true`: some were
+/// dropped.
+fn lint_budgeted(
+    source: &str,
+    path: &Path,
+    opts: &FileOptions,
+    rules: &[ConfiguredRule],
+    budget: usize,
+) -> (Vec<Diagnostic>, bool) {
     let alloc = Allocator::default();
     let is_sfc = opts
         .sfc
@@ -315,7 +334,7 @@ pub fn lint_source(
                 at,
             );
             let at = at.min(source.len()) as u32;
-            return vec![Diagnostic {
+            let parse_error = Diagnostic {
                 rule: PARSING_ERROR,
                 span: Span::new(at, at),
                 message: format!("Parsing error: {msg}"),
@@ -324,7 +343,8 @@ pub fn lint_source(
                 suggestions: Vec::new(),
                 severity: Severity::Error,
                 loc: None,
-            }];
+            };
+            return (vec![parse_error], false);
         }
         tokens = alloc.alloc_slice_copy(&ret.tokens);
         let mut prog = ret.program;
@@ -368,12 +388,14 @@ pub fn lint_source(
         eslint_lines: eslint_lines.as_ref().unwrap_or(&lines),
     };
     let mut out = Vec::new();
+    let mut budget = FixBudget::new(budget);
     for r in rules {
         let mut ctx = Ctx {
             file: &file,
             rule: r.name,
             severity: r.severity,
             out: &mut out,
+            budget: &mut budget,
         };
         r.rule.run(&mut ctx);
     }
@@ -393,9 +415,10 @@ pub fn lint_source(
     drop_comment_losses(&file, &mut out);
     out.sort_by_key(|d| (d.span.start, d.span.end));
     if opts.no_inline_config {
-        return out;
+        return (out, budget.omitted);
     }
-    directives::filter(&file, out, &opts.prefixes, opts.template_directives)
+    let out = directives::filter(&file, out, &opts.prefixes, opts.template_directives);
+    (out, budget.omitted)
 }
 
 /// An attribute value must stay one value. An unquoted one ends at whitespace or `>`: a fix that writes
@@ -425,8 +448,11 @@ fn drop_unquoted_breaks(source: &str, doc: &ast::Document, diags: &mut [Diagnost
     if unquoted.is_empty() && quoted.is_empty() {
         return;
     }
+    let unquoted = SpanIndex::new(unquoted.into_iter().map(|v| (v, ())).collect());
+    let quoted = SpanIndex::new(quoted);
     let breaks = |f: &Fix| {
-        unquoted.iter().any(|v| {
+        let (lo, hi) = (f.span.start, f.span.end);
+        unquoted.near(lo, hi).iter().any(|(v, ())| {
             if f.span.start < v.start || v.end < f.span.end || f.span.start == v.end {
                 return false;
             }
@@ -434,7 +460,7 @@ fn drop_unquoted_breaks(source: &str, doc: &ast::Document, diags: &mut [Diagnost
             let t = f.text.as_bytes();
             let quoted = t.len() >= 2 && matches!(t[0], b'"' | b'\'') && t[t.len() - 1] == t[0];
             !(whole && quoted) && (f.text.contains(BREAKS) || (whole && t.is_empty()))
-        }) || unquoted.iter().any(|v| {
+        }) || unquoted.near(lo, hi).iter().any(|(v, ())| {
             // Text glued to the value's end joins it: `foo=a /` → `foo=a/` makes the value `a/`.
             f.span.start == v.end && {
                 let next = if f.text.is_empty() {
@@ -445,6 +471,7 @@ fn drop_unquoted_breaks(source: &str, doc: &ast::Document, diags: &mut [Diagnost
                 next.is_some_and(|c| !c.is_ascii_whitespace() && c != '>')
             }
         }) || quoted
+            .near(lo, hi)
             .iter()
             .any(|(v, q)| v.start <= f.span.start && f.span.end <= v.end && f.text.contains(*q))
     };
@@ -476,21 +503,31 @@ fn drop_comment_losses(file: &LintFile, diags: &mut [Diagnostic]) {
     if comments.is_empty() {
         return;
     }
+    let comments = SpanIndex::new(comments);
     let src = file.source;
     // Re-indenting a block comment rewrites its whitespace: compare without it.
     let squeeze = |s: &str| s.split_whitespace().collect::<String>();
     let loses = |f: &Fix| {
-        comments.iter().any(|&(c, line)| {
-            (f.span.start <= c.start
-                && c.end <= f.span.end
-                && !squeeze(&f.text).contains(&squeeze(&src[c.start as usize..c.end as usize])))
-                || (line
-                    && ((f.span.start <= c.end && c.end < f.span.end && !f.text.contains('\n'))
-                        || (f.span.is_empty()
-                            && f.span.start == c.end
-                            && !f.text.is_empty()
-                            && !f.text.starts_with(['\n', '\r']))))
-        })
+        // The fix text squeezed once per fix, not once per comment.
+        let text = std::cell::OnceCell::new();
+        comments
+            .near(f.span.start, f.span.end)
+            .iter()
+            .any(|&(c, line)| {
+                (f.span.start <= c.start
+                    && c.end <= f.span.end
+                    && !text
+                        .get_or_init(|| squeeze(&f.text))
+                        .contains(&squeeze(&src[c.start as usize..c.end as usize])))
+                    || (line
+                        && ((f.span.start <= c.end
+                            && c.end < f.span.end
+                            && !f.text.contains('\n'))
+                            || (f.span.is_empty()
+                                && f.span.start == c.end
+                                && !f.text.is_empty()
+                                && !f.text.starts_with(['\n', '\r']))))
+            })
     };
     for d in diags
         .iter_mut()
@@ -505,6 +542,53 @@ fn drop_comment_losses(file: &LintFile, diags: &mut [Diagnostic]) {
 
 const BREAKS: [char; 6] = [' ', '\t', '\n', '\r', '\x0c', '>'];
 
+/// Spans (with a payload) sorted by start, for the ones a fix can touch: a scan of all of them per
+/// fix is quadratic (a tag of thousands of attributes, each with a fix).
+struct SpanIndex<T> {
+    items: Vec<(Span, T)>,
+    /// No two spans overlap (attribute values, comments): their ends are sorted too.
+    disjoint: bool,
+}
+
+impl<T> SpanIndex<T> {
+    fn new(mut items: Vec<(Span, T)>) -> Self {
+        items.sort_by_key(|(s, _)| (s.start, s.end));
+        let disjoint = items.windows(2).all(|w| w[0].0.end <= w[1].0.start);
+        Self { items, disjoint }
+    }
+
+    /// Every span that intersects or touches `start..=end` (all of them when some overlap).
+    fn near(&self, start: u32, end: u32) -> &[(Span, T)] {
+        if !self.disjoint {
+            return &self.items;
+        }
+        let lo = self.items.partition_point(|(s, _)| s.end < start);
+        let hi = self.items.partition_point(|(s, _)| s.start <= end);
+        &self.items[lo..hi.max(lo)]
+    }
+}
+
+/// A file that uses only CRLF line breaks (at least one, no bare `\n`). Compute once per source.
+pub fn crlf_only(source: &str) -> bool {
+    let b = source.as_bytes();
+    let mut lf = b
+        .iter()
+        .enumerate()
+        .filter(|&(_, &c)| c == b'\n')
+        .peekable();
+    lf.peek().is_some() && lf.all(|(i, _)| i > 0 && b[i - 1] == b'\r')
+}
+
+/// A fix's text as written into a source: rules write `\n`, which in a file that uses only CRLF
+/// (`crlf` = [`crlf_only`]) would mix line endings (ESLint does), so there it becomes `\r\n`.
+pub fn fix_text(crlf: bool, text: &str) -> std::borrow::Cow<'_, str> {
+    if crlf && text.contains('\n') {
+        text.replace("\r\n", "\n").replace('\n', "\r\n").into()
+    } else {
+        text.into()
+    }
+}
+
 /// Apply fixes once, ESLint style (sorted, overlapping ones skipped). `None` = nothing to fix.
 pub fn apply_fixes(source: &str, diags: &[Diagnostic]) -> Option<String> {
     let mut fixes: Vec<&Fix> = diags.iter().filter_map(|d| d.fix.as_ref()).collect();
@@ -512,24 +596,252 @@ pub fn apply_fixes(source: &str, diags: &[Diagnostic]) -> Option<String> {
         return None;
     }
     fixes.sort_by_key(|f| (f.span.start, f.span.end));
-    // Rules write `\n`; in a file that uses only CRLF that would mix line endings (ESLint does).
-    let crlf = source.contains("\r\n") && !source.replace("\r\n", "").contains('\n');
     let mut out = String::with_capacity(source.len());
     let mut pos = 0usize;
     let mut last: i64 = -1;
+    let crlf = crlf_only(source);
     for f in fixes {
         if last >= f.span.start as i64 {
             continue;
         }
         out.push_str(&source[pos..f.span.start as usize]);
-        if crlf && f.text.contains('\n') {
-            out.push_str(&f.text.replace("\r\n", "\n").replace('\n', "\r\n"));
-        } else {
-            out.push_str(&f.text);
-        }
+        out.push_str(&fix_text(crlf, &f.text));
         pos = f.span.end as usize;
         last = f.span.end as i64;
     }
     out.push_str(&source[pos..]);
     Some(out)
+}
+
+/// How [`lint_text`] fixes: not at all, `--fix`, or `--fix-suggestions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixMode {
+    Off,
+    Fix,
+    /// Also the first suggestion of each diagnostic without a fix.
+    FixSuggestions,
+}
+
+/// What [`lint_text`] found.
+pub struct Linted {
+    /// The text's leading BOM (`""` or `"\u{feff}"`): not linted, kept on fixed output.
+    pub bom: &'static str,
+    /// The text without its BOM, fixed when asked.
+    pub source: String,
+    /// Diagnostics of `source` (spans in it).
+    pub diags: Vec<Diagnostic>,
+    /// The config's name for our rules (`vue-rs/<rule>`).
+    pub prefix: String,
+    /// Some fixes or suggestions were dropped: their text was over [`FIX_TEXT_BUDGET`].
+    pub fixes_omitted: bool,
+}
+
+/// The warning, once per file, that its fixes were cut ([`Linted::fixes_omitted`]).
+pub fn omitted_warning(path: &Path) -> String {
+    format!(
+        "{}: fixes omitted: fix text over {} MiB",
+        path.display(),
+        FIX_TEXT_BUDGET >> 20
+    )
+}
+
+/// The rules [`lint_text`] runs on a file, planned before it lints: the `unknown` warnings are
+/// known even when the lint panics.
+pub struct Plan {
+    prefix: String,
+    rules: Vec<ConfiguredRule>,
+    /// `unknown rule <prefix>/<name>` for config rules we do not know.
+    pub unknown: Vec<String>,
+}
+
+/// The rules for `path` under `cfg` and the command line's `-A/-W/-D` (`cli_rules`).
+pub fn plan(cfg: &Config, path: &Path, cli_rules: &[(String, Option<Severity>)]) -> Plan {
+    let prefix = cfg
+        .prefixes
+        .first()
+        .cloned()
+        .unwrap_or_else(|| config::DEFAULT_PREFIX.into());
+    let mut unknown = Vec::new();
+    let rules = instantiate(
+        &config::effective_rules(cfg, path, cli_rules),
+        &cfg.settings,
+        &prefix,
+        &mut unknown,
+    );
+    Plan {
+        prefix,
+        rules,
+        unknown,
+    }
+}
+
+const MAX_FIX_PASSES: usize = 50;
+
+/// Deeper `(`/`[`/`{` nesting is not linted: the parser and rules recurse per level, and the
+/// worker stack (`1 GiB`, CLI and LSP) overflows on deep enough nesting (at `256 MiB`: past ~40 000
+/// nested `if (a) {` blocks in a debug build; paren nesting goes past 100 000).
+const MAX_NESTING: usize = 10_000;
+
+/// A bigger file (source bytes) is not linted: chains without brackets (`a=a=…`, `a.a.…`, `a()()…`,
+/// `!!…`) recurse per level in the parser and the rules too; under this cap every such chain fits
+/// the `1 GiB` worker stack (a debug build, every rule).
+const MAX_SIZE: usize = 512 << 10;
+
+/// The deepest `(`/`[`/`{` nesting of `text`, strings and comments not excluded (an upper bound).
+fn nesting_depth(text: &str) -> usize {
+    let (mut depth, mut max) = (0usize, 0);
+    for b in text.bytes() {
+        match b {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max
+}
+
+/// Lint `text` as the file `path` under `cfg` with the rules of `plan`; with a fix mode, apply
+/// fixes and re-lint until nothing changes (`--fix`).
+pub fn lint_text(
+    text: &str,
+    path: &Path,
+    cfg: &Config,
+    plan: &Plan,
+    no_inline_config: bool,
+    fix: FixMode,
+) -> Linted {
+    #[cfg(feature = "test-panic")]
+    assert!(
+        !text.contains("OXLINT_VUE_RS_TEST_PANIC"),
+        "test-panic marker"
+    );
+    // ESLint lints the text without a BOM and puts it back on fix output.
+    let bom = if text.starts_with('\u{feff}') {
+        "\u{feff}"
+    } else {
+        ""
+    };
+    let mut source = text[bom.len()..].to_string();
+    let (prefix, rules) = (plan.prefix.clone(), &plan.rules);
+    if rules.is_empty() {
+        return Linted {
+            bom,
+            source,
+            diags: Vec::new(),
+            prefix,
+            fixes_omitted: false,
+        };
+    }
+    let refused = if nesting_depth(&source) > MAX_NESTING {
+        Some(format!(
+            "file too deeply nested (>{MAX_NESTING}), not linted"
+        ))
+    } else if source.len() > MAX_SIZE {
+        Some(format!(
+            "file too large (>{} KiB), not linted",
+            MAX_SIZE >> 10
+        ))
+    } else {
+        None
+    };
+    if let Some(message) = refused {
+        let diags = vec![Diagnostic {
+            rule: PARSING_ERROR,
+            span: Span::new(0, 0),
+            message,
+            message_id: None,
+            fix: None,
+            suggestions: Vec::new(),
+            severity: Severity::Error,
+            loc: None,
+        }];
+        return Linted {
+            bom,
+            source,
+            diags,
+            prefix,
+            fixes_omitted: false,
+        };
+    }
+    let opts = FileOptions {
+        settings: cfg.settings.clone(),
+        globals: cfg.globals.clone(),
+        template_directives: true,
+        prefixes: cfg.prefixes.clone(),
+        no_inline_config,
+        ..Default::default()
+    };
+    let (mut diags, mut fixes_omitted) =
+        lint_budgeted(&source, path, &opts, rules, FIX_TEXT_BUDGET);
+    if fix != FixMode::Off {
+        // ESLint stops after 10 passes; reorderings (`attributes-order`, `order-in-components`: one
+        // move per pass) combined with layout rules can need ~30 on real files. Stop on a cycle.
+        let mut seen = vec![hash(&source)];
+        for _ in 0..MAX_FIX_PASSES {
+            let mut ds = diags.clone();
+            if fix == FixMode::FixSuggestions {
+                for d in &mut ds {
+                    if d.fix.is_none()
+                        && let Some(s) = d.suggestions.first()
+                    {
+                        d.fix = Some(s.fix.clone());
+                    }
+                }
+            }
+            match apply_fixes(&source, &ds) {
+                Some(next) if next != source => {
+                    source = next;
+                    // Only the last pass's cut counts: its fixes are the ones left unapplied.
+                    (diags, fixes_omitted) =
+                        lint_budgeted(&source, path, &opts, rules, FIX_TEXT_BUDGET);
+                    let h = hash(&source);
+                    if seen.contains(&h) {
+                        break;
+                    }
+                    seen.push(h);
+                }
+                _ => break,
+            }
+        }
+    }
+    Linted {
+        bom,
+        source,
+        diags,
+        prefix,
+        fixes_omitted,
+    }
+}
+
+fn instantiate(
+    rules: &[(String, RuleSetting)],
+    settings: &Value,
+    prefix: &str,
+    unknown: &mut Vec<String>,
+) -> Vec<ConfiguredRule> {
+    let mut out = Vec::new();
+    for (name, s) in rules {
+        let Some(sev) = s.severity else { continue };
+        match configure(name, sev, &s.options, settings) {
+            Ok(Some(r)) => out.push(r),
+            Ok(None) => {}
+            Err(_) => {
+                let e = format!("unknown rule {prefix}/{name}");
+                if !unknown.contains(&e) {
+                    unknown.push(e);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn hash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
 }

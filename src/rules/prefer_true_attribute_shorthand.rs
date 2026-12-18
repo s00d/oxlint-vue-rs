@@ -2,7 +2,7 @@
 
 use oxc::ast::ast::Expression;
 
-use crate::ast::AttributeKey;
+use crate::ast::{AttributeKey, ElementId};
 use crate::rule::{Ctx, Fix, Rule, RuleOptions, Suggestion};
 use crate::utils::js::skip_parens;
 use crate::utils::regexp::GroupMatcher;
@@ -17,8 +17,18 @@ struct R {
 impl Rule for R {
     fn run(&self, ctx: &mut Ctx) {
         let Some(doc) = ctx.doc() else { return };
+        // Per element, once (a scan of its attributes per attribute is quadratic on a long tag).
+        let mut last: Option<(ElementId, bool)> = None;
         for (e, a) in body_attributes(doc) {
-            if !is_custom_component(e, false) {
+            let custom = match last {
+                Some((id, c)) if id == e.id => c,
+                _ => {
+                    let c = is_custom_component(e, false);
+                    last = Some((e.id, c));
+                    c
+                }
+            };
+            if !custom {
                 continue;
             }
             let name = match &a.key {

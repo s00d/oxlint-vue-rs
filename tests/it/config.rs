@@ -204,3 +204,33 @@ fn broken_config_files_are_errors() {
         "{r:?}"
     );
 }
+
+/// Given a nested config (found only while collecting files) with a misnamed key, and a root
+/// config with another
+/// When the CLI lints
+/// Then each warning is printed once, the root config's first (it is read first); `--print-config`
+/// prints the root config's warning too.
+#[test]
+fn nested_config_warnings_are_printed_once() {
+    let p = Project::new("nested-warnings");
+    p.file(
+        ".oxlintrc.json",
+        r#"{"rules": {"vue/html-indent": "warn"}}"#,
+    )
+    .file(
+        "sub/.oxlintrc.json",
+        r#"{"rules": {"vue/html-quotes": "warn"}}"#,
+    )
+    .file("sub/a.vue", "<template><div></div></template>\n");
+    let r = p.run("", &["--no-oxlint", "sub/a.vue"]);
+    let at = |w: &str| {
+        assert_eq!(r.err.matches(w).count(), 1, "{w} {r:?}");
+        r.err.find(w).unwrap()
+    };
+    assert!(
+        at("\"vue-rs/html-indent\"") < at("\"vue-rs/html-quotes\""),
+        "{r:?}"
+    );
+    let r = p.run("", &["--print-config"]);
+    assert!(r.err.contains("\"vue-rs/html-indent\""), "{r:?}");
+}

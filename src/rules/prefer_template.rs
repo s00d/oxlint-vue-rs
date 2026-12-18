@@ -117,7 +117,7 @@ fn literal_to_template(raw: &str) -> String {
 struct V<'r, 'c, 'f, 'a> {
     ctx: &'c mut Ctx<'f, 'a>,
     tokens: &'r [Token],
-    non_top: Vec<Span>,
+    non_top: std::collections::HashSet<Span>,
 }
 
 impl V<'_, '_, '_, '_> {
@@ -187,7 +187,7 @@ impl<'b> Visit<'b> for V<'_, '_, '_, '_> {
         {
             for c in [&b.left, &b.right] {
                 if let Some(c) = concat(c) {
-                    self.non_top.push(c.span);
+                    self.non_top.insert(c.span);
                 }
             }
             if !self.non_top.contains(&b.span) && has_string(e) && has_non_string(e) {
@@ -215,7 +215,7 @@ impl Rule for PreferTemplate {
             let mut v = V {
                 ctx,
                 tokens: root.tokens,
-                non_top: Vec::new(),
+                non_top: Default::default(),
             };
             visit_root(&mut v, root.expr);
         });

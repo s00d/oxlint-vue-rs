@@ -7,10 +7,3 @@ fail-fast = false
 [[profile.default.overrides]]
 filter = "test(/^(fix_corpus|robustness)::/)"
 slow-timeout = { period = "60s", terminate-after = 3 }
-
-# cargo-mutants (.cargo/mutants.toml): a mutant can loop and allocate without bound, so kill early
-# and leave cores free. Corpus tests are not run under mutants.
-[profile.mutants]
-slow-timeout = { period = "10s", terminate-after = 1 }
-test-threads = 4
-fail-fast = true

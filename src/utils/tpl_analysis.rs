@@ -101,20 +101,44 @@ pub fn container_element(c: &ExprContainer) -> Option<ElementId> {
     }
 }
 
-/// Names of the template variables in scope at an element (its own + its ancestors').
-pub fn scope_variable_names(doc: &Document, el: ElementId) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let e = doc.element(el);
-    for v in e
-        .variables
-        .iter()
-        .chain(doc.ancestors(el).flat_map(|a| a.variables.iter()))
-    {
-        if !out.contains(&v.name) {
-            out.push(v.name.clone());
+/// Calls `f` for every element of the template body (the `<template>` root included), in document
+/// order, with the names of the template variables in scope there (its own + its ancestors'), as
+/// a name → declaration count map. One walk, adding an element's variables on the way down and
+/// removing them on the way up: a set per element is quadratic on nested `v-for`.
+pub fn for_each_template_scope<'d>(
+    doc: &'d Document,
+    mut f: impl FnMut(ElementId, &HashMap<&'d str, u32>),
+) {
+    let Some(root) = doc.template_body else {
+        return;
+    };
+    let mut scope: HashMap<&'d str, u32> = HashMap::new();
+    // (element, leaving): iterative, nesting depth is unbounded.
+    let mut stack = vec![(root, false)];
+    while let Some((id, leaving)) = stack.pop() {
+        let e = doc.element(id);
+        if leaving {
+            for v in &e.variables {
+                if let Some(n) = scope.get_mut(v.name.as_str()) {
+                    *n -= 1;
+                    if *n == 0 {
+                        scope.remove(v.name.as_str());
+                    }
+                }
+            }
+            continue;
+        }
+        for v in &e.variables {
+            *scope.entry(v.name.as_str()).or_default() += 1;
+        }
+        f(id, &scope);
+        stack.push((id, true));
+        for c in e.children.iter().rev() {
+            if let Child::Element(ch) = c {
+                stack.push((*ch, false));
+            }
         }
     }
-    out
 }
 
 /// `getNameParamNode(call)`: a string-literal first argument → (value, ESTree node span).
@@ -284,9 +308,43 @@ pub fn callee_ident<'b>(call: &'b CallExpression) -> Option<&'b str> {
     }
 }
 
-/// Innermost Vue object (by node id, from `vue_ids`) that contains node `id`.
-pub fn innermost_vue(sem: &Semantic, vue_ids: &HashSet<NodeId>, id: NodeId) -> Option<NodeId> {
-    sem.nodes().ancestor_ids(id).find(|a| vue_ids.contains(a))
+/// Steps taken by [`VueScopes`] (the test that a file is walked once, not once per node).
+#[cfg(test)]
+static VUE_SCOPE_STEPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The innermost Vue object (by node id, of a set) containing each node of a file: computed once,
+/// O(1) per lookup (a walk up the ancestors per node is quadratic on deep chains).
+#[derive(Default)]
+pub struct VueScopes(Vec<Option<NodeId>>);
+
+impl VueScopes {
+    pub fn new(sem: &Semantic, vue_ids: &HashSet<NodeId>) -> Self {
+        if vue_ids.is_empty() {
+            return Self(Vec::new());
+        }
+        let nodes = sem.nodes();
+        // Node ids are pre-order (a parent's id is below its children's): parents are done first.
+        let mut inner: Vec<Option<NodeId>> = Vec::with_capacity(nodes.len());
+        for n in nodes.iter() {
+            #[cfg(test)]
+            VUE_SCOPE_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let id = n.id();
+            let p = nodes.parent_id(id);
+            inner.push(if p == id || id.index() == 0 {
+                None
+            } else if vue_ids.contains(&p) {
+                Some(p)
+            } else {
+                inner[p.index()]
+            });
+        }
+        Self(inner)
+    }
+
+    /// The innermost Vue object that is a proper ancestor of node `id`.
+    pub fn innermost(&self, id: NodeId) -> Option<NodeId> {
+        self.0.get(id.index()).copied().flatten()
+    }
 }
 
 /// The component whose declarations the template is checked against (`vueTemplateDefineData`):
@@ -712,4 +770,68 @@ pub fn global_names(file: &LintFile) -> Vec<String> {
         v.extend(TS_LIB_GLOBALS.iter().cloned());
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
+
+    use crate::config::Config;
+    use crate::{FixMode, Severity};
+
+    /// [`super::VUE_SCOPE_STEPS`] taken by `rule` on `src`.
+    fn scope_steps(rule: &str, src: &str) -> usize {
+        let (cfg, path) = (Config::default(), Path::new("/p/a.vue"));
+        let plan = crate::plan(&cfg, path, &[(rule.into(), Some(Severity::Error))]);
+        super::VUE_SCOPE_STEPS.store(0, Ordering::Relaxed);
+        // The linter recurses per level: the worker stack, as the CLI's.
+        std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .stack_size(1 << 30)
+                .spawn_scoped(s, || {
+                    crate::lint_text(src, path, &cfg, &plan, false, FixMode::Off)
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        });
+        super::VUE_SCOPE_STEPS.load(Ordering::Relaxed)
+    }
+
+    /// Given `this.a+this.a+…` and `this.$emit('a')+…` chains of n and 2n terms inside a Vue object
+    /// When each rule that looks up the innermost Vue object of nodes runs
+    /// Then it takes twice as many steps for 2n, not four times (the file is walked once, not
+    /// once per node up its ancestors).
+    #[test]
+    fn innermost_vue_is_found_in_one_walk() {
+        let rules = [
+            "custom-event-name-casing",
+            "no-mutating-props",
+            "no-ref-as-operand",
+            "no-restricted-custom-event",
+            "no-shadow-native-events",
+            "no-undef-properties",
+            "no-unused-emit-declarations",
+            "no-unused-properties",
+            "no-use-computed-property-like-method",
+            "require-explicit-emits",
+        ];
+        for term in ["this.a", "this.$emit('a')"] {
+            let chain = |n: usize| {
+                format!(
+                    "<script>\nexport default {{ computed: {{ c() {{ return 1 }} }}, methods: {{ f() {{ return {} }} }} }}\n</script>\n",
+                    vec![term; n].join("+")
+                )
+            };
+            let (small, big) = (chain(1000), chain(2000));
+            for rule in rules {
+                let (a, b) = (scope_steps(rule, &small), scope_steps(rule, &big));
+                assert!(
+                    a >= 1000 && b <= 2 * a + 100,
+                    "{rule} on {term}: n → {a} steps, 2n → {b}"
+                );
+            }
+        }
+    }
 }

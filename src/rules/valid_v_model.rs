@@ -2,7 +2,7 @@
 
 use oxc::ast::ast::Expression;
 
-use crate::ast::{Document, Element, VExpression};
+use crate::ast::{Element, VExpression};
 use crate::rule::{Ctx, Rule, RuleOptions};
 use crate::utils::js::skip_parens;
 use crate::utils::template::{directive_value, is_custom_component, literal_value};
@@ -27,13 +27,6 @@ fn is_lhs(e: &Expression) -> bool {
         Expression::Identifier(_) => true,
         x => x.is_member_expression(),
     }
-}
-
-/// `getVariable(name, element)`: a template variable of that name on the element or an ancestor.
-fn has_variable(doc: &Document, e: &Element, name: &str) -> bool {
-    std::iter::once(e)
-        .chain(doc.ancestors(e.id))
-        .any(|el| el.variables.iter().any(|v| v.name == name))
 }
 
 struct ValidVModel;
@@ -105,7 +98,9 @@ impl Rule for ValidVModel {
                 );
             }
             for r in &c.references {
-                if is_whole_identifier(expr, r.span) && has_variable(doc, e, &r.name) {
+                // Resolved to a variable of the element or an ancestor (`getVariable`): the parser's
+                // resolution, not a walk up the ancestors per `v-model`.
+                if is_whole_identifier(expr, r.span) && r.variable.is_some() {
                     ctx.report(span, format!("'v-model' directives cannot update the iteration variable '{}' itself.", r.name));
                 }
             }

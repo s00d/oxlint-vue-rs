@@ -9,12 +9,17 @@ struct NoTextareaMustache;
 impl Rule for NoTextareaMustache {
     fn run(&self, ctx: &mut Ctx) {
         let Some(doc) = ctx.doc() else { return };
+        // Element id → it or an ancestor is a `<textarea>` (elements come parents first).
+        let mut in_textarea = vec![false; doc.elements.len()];
+        for e in &doc.elements {
+            in_textarea[e.id.0 as usize] = e.raw_name == "textarea"
+                || e.parent.is_some_and(|p| in_textarea[p.0 as usize]);
+        }
         for c in template_expr_containers(doc) {
             let ExprParent::Element(Some(p)) = c.parent else {
                 continue;
             };
-            let el = doc.element(p);
-            if el.raw_name == "textarea" || doc.ancestors(p).any(|a| a.raw_name == "textarea") {
+            if in_textarea[p.0 as usize] {
                 ctx.report(c.span, "Unexpected mustache. Use 'v-model' instead.");
             }
         }

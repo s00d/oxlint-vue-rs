@@ -1,10 +1,12 @@
 //! vue/object-shorthand (core `object-shorthand` in `<template>`, dynamic arguments skipped)
 
+use std::collections::HashSet;
+
+use crate::utils::regexp::JsRegex as Regex;
 use oxc::ast::ast::*;
 use oxc::ast_visit::{Visit, walk};
 use oxc::semantic::ScopeFlags;
 use oxc::span::{GetSpan, Span};
-use crate::utils::regexp::JsRegex as Regex;
 
 use crate::ast::{Token, TokenKind};
 use crate::rule::{Ctx, Fix, Rule, RuleOptions};
@@ -97,10 +99,10 @@ struct V<'r, 'c, 'f, 'a> {
     comments: &'r [Token],
     /// Open arrow functions per non-arrow function frame (`lexicalScopeStack`).
     lexical: Vec<Vec<Span>>,
-    lexical_arrows: Vec<Span>,
+    lexical_arrows: HashSet<Span>,
     /// Innermost non-arrow function: the method property it is the value of.
     method_stack: Vec<Option<Span>>,
-    methods_with_super: Vec<Span>,
+    methods_with_super: HashSet<Span>,
     /// Next function visited is the value of this method property.
     pending_method: Option<Span>,
 }
@@ -127,7 +129,10 @@ impl V<'_, '_, '_, '_> {
             Some((first.span, last.span))
         } else {
             let k = p.key.span();
-            Some((self.first_tok(k)?.span, token_before(self.tokens, k.end)?.span))
+            Some((
+                self.first_tok(k)?.span,
+                token_before(self.tokens, k.end)?.span,
+            ))
         }
     }
 
@@ -336,12 +341,18 @@ impl V<'_, '_, '_, '_> {
         }
     }
 
+    /// Marks every open arrow of the frame. They stay marked, so the frame is drained: a copy
+    /// of all open arrows per `this` is quadratic on `a=>this&&a=>this&&…`.
     fn mark_lexical(&mut self) {
-        if let Some(top) = self.lexical.last() {
-            self.lexical_arrows.extend(top.iter().copied());
+        if let Some(top) = self.lexical.last_mut() {
+            self.lexical_arrows.extend(top.drain(..));
         }
     }
 }
+
+/// Open-arrow entries looked at when arrows close (the test that it is not a scan per arrow).
+#[cfg(test)]
+static LEXICAL_STEPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl<'b> Visit<'b> for V<'_, '_, '_, '_> {
     crate::skip_ts_types!('b);
@@ -395,8 +406,15 @@ impl<'b> Visit<'b> for V<'_, '_, '_, '_> {
             top.push(a.span);
         }
         walk::walk_arrow_function_expression(self, a);
+        // Arrows open and close as a stack (a function inside gets its own frame): this one is
+        // on top. ESLint deletes it from a `Set`; a scan per arrow is quadratic on `a=>a=>…`.
         if let Some(top) = self.lexical.last_mut() {
-            top.retain(|s| *s != a.span);
+            #[cfg(test)]
+            LEXICAL_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // Not on top when a `this` inside already drained (marked) it.
+            if top.last() == Some(&a.span) {
+                top.pop();
+            }
         }
     }
 
@@ -407,7 +425,7 @@ impl<'b> Visit<'b> for V<'_, '_, '_, '_> {
     fn visit_super(&mut self, _: &Super) {
         self.mark_lexical();
         if let Some(Some(m)) = self.method_stack.last() {
-            self.methods_with_super.push(*m);
+            self.methods_with_super.insert(*m);
         }
     }
 
@@ -429,12 +447,59 @@ impl Rule for ObjectShorthand {
                 tokens: root.tokens,
                 comments: root.comments,
                 lexical: vec![Vec::new()],
-                lexical_arrows: Vec::new(),
+                lexical_arrows: HashSet::new(),
                 method_stack: Vec::new(),
-                methods_with_super: Vec::new(),
+                methods_with_super: HashSet::new(),
                 pending_method: None,
             };
             visit_root(&mut v, root.expr);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
+
+    use crate::config::Config;
+    use crate::{FixMode, Severity};
+
+    /// [`super::LEXICAL_STEPS`] taken by `object-shorthand` on `src`.
+    fn lexical_steps(src: &str) -> usize {
+        let (cfg, path) = (Config::default(), Path::new("/p/a.vue"));
+        let plan = crate::plan(
+            &cfg,
+            path,
+            &[("object-shorthand".into(), Some(Severity::Error))],
+        );
+        super::LEXICAL_STEPS.store(0, Ordering::Relaxed);
+        // The linter recurses per level: the worker stack, as the CLI's.
+        std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .stack_size(1 << 30)
+                .spawn_scoped(s, || {
+                    crate::lint_text(src, path, &cfg, &plan, false, FixMode::Off)
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        });
+        super::LEXICAL_STEPS.load(Ordering::Relaxed)
+    }
+
+    /// Given `a=>a=>…` chains of n and 2n nested arrows in a template
+    /// When `object-shorthand` runs
+    /// Then closing them takes twice as many steps for 2n, not four times (no scan per arrow).
+    #[test]
+    fn nested_arrows_close_in_one_step() {
+        let chain = |n: usize| {
+            lexical_steps(&format!(
+                "<template><div>{{{{ {}a }}}}</div></template>\n",
+                "a=>".repeat(n)
+            ))
+        };
+        let (a, b) = (chain(1000), chain(2000));
+        assert!(a >= 1000 && b <= 2 * a + 10, "n → {a} steps, 2n → {b}");
     }
 }

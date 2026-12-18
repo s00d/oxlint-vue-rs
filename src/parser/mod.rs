@@ -138,8 +138,12 @@ pub fn parse_document<'a>(
         lang.is_none_or(|l| l.is_empty() || l == "html")
     });
 
+    let template_mask = Document::compute_template_mask(&elements, template_body);
+    let prev_element = Document::compute_prev_elements(&elements, &children);
     Document {
         source,
+        template_mask,
+        prev_element,
         elements,
         texts,
         exprs,

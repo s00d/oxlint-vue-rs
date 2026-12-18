@@ -317,6 +317,12 @@ pub struct Document<'a> {
     /// HTML comments (`<!-- -->`) and comments inside expressions.
     pub comments: Vec<Token>,
     pub errors: Vec<ParseError>,
+    /// Element id → it is the template body or inside it ([`Self::in_template`] in O(1); a walk up
+    /// the ancestors per lookup is quadratic on deep nesting).
+    pub template_mask: Vec<bool>,
+    /// Element id → the previous element among its parent's (or the fragment's) children
+    /// (`utils.prevSibling` in O(1); a scan of the siblings per lookup is quadratic).
+    pub prev_element: Vec<Option<ElementId>>,
 }
 
 impl<'a> Document<'a> {
@@ -364,10 +370,41 @@ impl<'a> Document<'a> {
     }
     /// Whether `id` is inside the template body (or is it).
     pub fn in_template(&self, id: ElementId) -> bool {
-        let Some(root) = self.template_body else {
-            return false;
+        self.template_mask
+            .get(id.0 as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+    /// [`Self::prev_element`] of `elements` and the fragment's `children`.
+    pub fn compute_prev_elements(
+        elements: &[Element],
+        children: &[Child],
+    ) -> Vec<Option<ElementId>> {
+        let mut out = vec![None; elements.len()];
+        let mut link = |children: &[Child]| {
+            let mut prev = None;
+            for c in children {
+                if let Child::Element(id) = c {
+                    out[id.0 as usize] = prev;
+                    prev = Some(*id);
+                }
+            }
         };
-        id == root || self.ancestors(id).any(|e| e.id == root)
+        link(children);
+        for e in elements {
+            link(&e.children);
+        }
+        out
+    }
+    /// [`Self::template_mask`] of `elements` (parents come before their children).
+    pub fn compute_template_mask(elements: &[Element], root: Option<ElementId>) -> Vec<bool> {
+        let mut mask = vec![false; elements.len()];
+        let Some(root) = root else { return mask };
+        for e in elements {
+            debug_assert!(e.parent.is_none_or(|p| p.0 < e.id.0));
+            mask[e.id.0 as usize] = e.id == root || e.parent.is_some_and(|p| mask[p.0 as usize]);
+        }
+        mask
     }
     /// Text of a span.
     pub fn slice(&self, span: Span) -> &'a str {

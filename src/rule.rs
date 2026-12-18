@@ -167,9 +167,64 @@ pub struct Ctx<'f, 'a> {
     pub rule: &'static str,
     pub severity: Severity,
     pub(crate) out: &'f mut Vec<Diagnostic>,
+    pub(crate) budget: &'f mut FixBudget,
+}
+
+/// Fix and suggestion text one lint of a file may keep, in bytes.
+pub const FIX_TEXT_BUDGET: usize = 32 << 20;
+
+/// The fix and suggestion text a lint of a file has left: nested reports can each carry the text
+/// of a whole subtree (`!!!…`: quadratic in all). Past the budget, reports keep their diagnostic
+/// without fixes or suggestions, dropped as they come, so memory stays bounded.
+pub(crate) struct FixBudget {
+    left: usize,
+    /// Some fix or suggestion was dropped.
+    pub(crate) omitted: bool,
+}
+
+impl FixBudget {
+    pub(crate) fn new(bytes: usize) -> Self {
+        Self {
+            left: bytes,
+            omitted: false,
+        }
+    }
+
+    /// `fix` and `suggestions` when they fit what is left (and take it), else none.
+    fn take(
+        &mut self,
+        fix: Option<Fix>,
+        suggestions: Vec<Suggestion>,
+    ) -> (Option<Fix>, Vec<Suggestion>) {
+        let cost = fix.as_ref().map_or(0, |f| f.text.len())
+            + suggestions.iter().map(|s| s.fix.text.len()).sum::<usize>();
+        if fix.is_none() && suggestions.is_empty() {
+            return (fix, suggestions);
+        }
+        if !self.room(cost) {
+            return (None, Vec::new());
+        }
+        self.left -= cost;
+        (fix, suggestions)
+    }
+
+    /// Whether a fix of `cost` text bytes would be kept; when not, it is counted as omitted.
+    fn room(&mut self, cost: usize) -> bool {
+        if self.omitted || cost > self.left {
+            self.omitted = true;
+            return false;
+        }
+        true
+    }
 }
 
 impl<'f, 'a> Ctx<'f, 'a> {
+    /// Whether a fix (with its suggestions) of `bytes` text would be kept: a rule whose fix text
+    /// is costly to build (a whole subtree per report) asks first and reports without one when
+    /// not, as [`Ctx::push`] would have dropped it.
+    pub fn fix_room(&mut self, bytes: usize) -> bool {
+        self.budget.room(bytes)
+    }
     pub fn source(&self) -> &'a str {
         self.file.source
     }
@@ -205,6 +260,7 @@ impl<'f, 'a> Ctx<'f, 'a> {
         fix: Option<Fix>,
         suggestions: Vec<Suggestion>,
     ) {
+        let (fix, suggestions) = self.budget.take(fix, suggestions);
         self.out.push(Diagnostic {
             rule: self.rule,
             span,

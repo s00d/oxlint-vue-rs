@@ -1,5 +1,7 @@
 //! vue/use-v-on-exact
 
+use std::collections::HashMap;
+
 use oxc::span::Span;
 
 use crate::rule::{Ctx, Rule, RuleOptions};
@@ -36,23 +38,38 @@ fn is_global_only_keyboard_stop(e: &Event) -> bool {
         && e.modifiers.iter().all(|m| GLOBAL_MODIFIERS.contains(m))
 }
 
-fn conflicted(base: &Event, event: &Event) -> bool {
-    if event.span == base.span
-        || event.modifiers.contains(&"exact")
-        || (base.modifiers.contains(&"exact") && is_global_only_keyboard_stop(event))
-    {
+/// An event's modifiers as `conflicted` compares them, computed once per event.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Sig {
+    /// Key modifiers (not global, not system), sorted and joined.
+    key: String,
+    /// System modifiers, sorted and joined.
+    sys: String,
+    exact: bool,
+    no_modifiers: bool,
+}
+
+impl Sig {
+    fn of(e: &Event) -> Self {
+        let key = |m: &str| !GLOBAL_MODIFIERS.contains(&m) && !is_system(m);
+        Sig {
+            key: joined(&e.modifiers, key),
+            sys: joined(&e.modifiers, is_system),
+            exact: e.modifiers.contains(&"exact"),
+            no_modifiers: e.modifiers.is_empty(),
+        }
+    }
+}
+
+/// `base` makes `event` need `.exact` (spans aside: an event never conflicts with itself).
+fn conflicted(base: &Sig, event: &Event, es: &Sig) -> bool {
+    if es.exact || (base.exact && is_global_only_keyboard_stop(event)) {
         return false;
     }
-    let key = |m: &str| !GLOBAL_MODIFIERS.contains(&m) && !is_system(m);
-    let (ek, bk) = (joined(&event.modifiers, key), joined(&base.modifiers, key));
-    if !ek.is_empty() && !bk.is_empty() && ek != bk {
+    if !es.key.is_empty() && !base.key.is_empty() && es.key != base.key {
         return false;
     }
-    let (es, bs) = (
-        joined(&event.modifiers, is_system),
-        joined(&base.modifiers, is_system),
-    );
-    !base.modifiers.is_empty() && bs != es && bs.contains(es.as_str())
+    !base.no_modifiers && base.sys != es.sys && base.sys.contains(es.sys.as_str())
 }
 
 struct UseVOnExact;
@@ -78,31 +95,47 @@ impl Rule for UseVOnExact {
             if custom {
                 events.retain(|e| e.modifiers.contains(&"native"));
             }
-            // Group by event name, in first-seen order.
+            // Group by event name, in first-seen order (a map, not a scan per event).
             let mut names: Vec<&str> = Vec::new();
-            for e in &events {
-                if !names.contains(&e.name) {
-                    names.push(e.name);
-                }
+            let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
+            for (i, e) in events.iter().enumerate() {
+                groups
+                    .entry(e.name)
+                    .or_insert_with(|| {
+                        names.push(e.name);
+                        Vec::new()
+                    })
+                    .push(i);
             }
             for name in names {
-                let group: Vec<&Event> = events.iter().filter(|e| e.name == name).collect();
+                let group: Vec<&Event> = groups[name].iter().map(|&i| &events[i]).collect();
                 if !group
                     .iter()
                     .any(|e| e.modifiers.iter().any(|m| is_system(m)))
                 {
                     continue;
                 }
-                let mut hit: Vec<usize> = Vec::new();
-                for base in &group {
-                    for (i, e) in group.iter().enumerate() {
-                        if !hit.contains(&i) && conflicted(base, e) {
-                            hit.push(i);
-                        }
+                let sigs: Vec<Sig> = group.iter().map(|e| Sig::of(e)).collect();
+                // Distinct base signatures, each with up to two spans: an event is checked against
+                // each signature once (a check per pair is quadratic on repeated events).
+                let mut bases: Vec<(&Sig, Vec<Span>)> = Vec::new();
+                let mut base_at: HashMap<&Sig, usize> = HashMap::new();
+                for (sig, e) in sigs.iter().zip(&group) {
+                    let i = *base_at.entry(sig).or_insert_with(|| {
+                        bases.push((sig, Vec::new()));
+                        bases.len() - 1
+                    });
+                    if bases[i].1.len() < 2 {
+                        bases[i].1.push(e.span);
                     }
                 }
-                for i in hit {
-                    ctx.report(group[i].span, "Consider to use '.exact' modifier.");
+                for (e, es) in group.iter().zip(&sigs) {
+                    let hit = bases.iter().any(|(b, spans)| {
+                        spans.iter().any(|s| *s != e.span) && conflicted(b, e, es)
+                    });
+                    if hit {
+                        ctx.report(e.span, "Consider to use '.exact' modifier.");
+                    }
                 }
             }
         }

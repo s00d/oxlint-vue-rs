@@ -16,7 +16,7 @@ use crate::utils::reference_tracker::{TraceMap, esm_calls};
 use crate::utils::ref_object_references::COMPOSITION_API_MODULES;
 use crate::utils::regexp::GroupMatcher;
 use crate::utils::template::VUE_RESERVED;
-use crate::utils::tpl_analysis::{container_element, global_names, global_calls, innermost_vue, module_bindings, style_var_paths};
+use crate::utils::tpl_analysis::{container_element, global_names, global_calls, VueScopes, module_bindings, style_var_paths};
 use crate::utils::vue_component::{self as vc, ComponentProp, MacroKind};
 
 pub fn create(opts: &RuleOptions) -> Option<Box<dyn Rule>> {
@@ -242,6 +242,10 @@ impl Rule for NoUndefProperties {
         let ex = Extractor::new(file, false, false);
         let objs = vc::vue_objects(file);
         let vue_ids: HashSet<NodeId> = objs.iter().map(|o| o.node_id()).collect();
+        let scopes = file
+            .semantic
+            .map(|sem| VueScopes::new(sem, &vue_ids))
+            .unwrap_or_default();
 
         // ponytail: store helper names are collected up front (upstream adds them while
         // traversing, so a report before a later helper call outside computed/methods differs).
@@ -249,7 +253,7 @@ impl Rule for NoUndefProperties {
         if let Some(sem) = file.semantic {
             for n in sem.nodes().iter() {
                 if let AstKind::CallExpression(c) = n.kind()
-                    && innermost_vue(sem, &vue_ids, n.id()).is_some()
+                    && scopes.innermost(n.id()).is_some()
                 {
                     store.extend(store_helper_names(c, false).into_iter().map(|(_, n, _)| n));
                 }
@@ -371,7 +375,7 @@ impl Rule for NoUndefProperties {
                     AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => {
                         let start = n.kind().span().start;
                         if let Some((v, f, is_data)) = param_fns.get(&start)
-                            && innermost_vue(sem, &vue_ids, n.id()) == Some(*v)
+                            && scopes.innermost(n.id()) == Some(*v)
                             && let Some(c) = ctxs.get_mut(&Some(*v))
                         {
                             let r = ex.extract_from_function_param(*f, 0);
@@ -405,7 +409,7 @@ impl Rule for NoUndefProperties {
                         if !is_t {
                             continue;
                         }
-                        if let Some(v) = innermost_vue(sem, &vue_ids, n.id())
+                        if let Some(v) = scopes.innermost(n.id())
                             && let Some(c) = ctxs.get_mut(&Some(v))
                         {
                             let r = ex.extract_from_expression(NodeRef::Script(n.id()), false);

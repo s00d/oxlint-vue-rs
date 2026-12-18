@@ -1,0 +1,1 @@
+{"rules":{"vue-rs/no-use-v-if-with-v-for":"error","vue-rs/attributes-order":"warn","vue-rs/mustache-interpolation-spacing":"warn","vue-rs/html-self-closing":"warn","vue-rs/no-child-content":"error","vue-rs/require-explicit-emits":"error"}}

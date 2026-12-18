@@ -9,11 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::Mutex;
 
-use oxlint_vue_rs::config::{self, Config, RuleSetting};
-use oxlint_vue_rs::{
-    ConfiguredRule, FileOptions, LineIndex, PARSING_ERROR, Severity, apply_fixes, configure,
-    lint_source, rules,
-};
+use oxlint_vue_rs::config::{self, Config, Configs};
+use oxlint_vue_rs::{FixMode, LineIndex, PARSING_ERROR, Severity, lint_text, rules};
 use serde_json::{Value, json};
 
 /// Print a line to stdout; a closed pipe (`| head`) is not an error.
@@ -36,7 +33,11 @@ Options:
   -D, --deny <RULE>          error on a rule   (`all` = every implemented rule)
       --fix                  apply fixes (until stable, up to 50 passes per file)
       --fix-suggestions      also apply the first suggestion of each diagnostic
-  -f, --format <FMT>         default | json | unix | github
+  -f, --format <FMT>         default | json | unix | github (json adds `fix` / `suggestions`
+                             edits; offsets are UTF-8 bytes of the text without a leading BOM)
+      --stdin-filename <PATH>
+                             lint the text on stdin as if it were the file PATH (its config,
+                             ignores, file type); no other paths, no --fix, no oxlint
       --quiet                report errors only
       --deny-warnings        exit 1 on warnings
       --max-warnings <N>     exit 1 when warnings exceed N
@@ -49,6 +50,8 @@ Options:
       --no-oxlint            do not run oxlint (by default it runs when found in node_modules/.bin
                              or PATH, with the same paths/config, and the outputs are merged)
       --with-oxlint          require oxlint (error when it is not found); arguments after `--` go to oxlint
+      --lsp                  run as a language server on stdio (diagnostics, quick fixes, fix all);
+                             takes no other option or path
       --rules                list rules and implementation status
       --print-config         print the resolved rule configuration
   -h, --help                 this help
@@ -76,6 +79,10 @@ struct Args {
     list_rules: bool,
     print_config: bool,
     paths: Vec<PathBuf>,
+    /// `--stdin-filename`: the only path; its text is `stdin_text`, read from stdin.
+    stdin_filename: Option<PathBuf>,
+    stdin_text: String,
+    lsp: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -142,14 +149,35 @@ fn parse_args() -> Result<Args, String> {
             }
             "--with-oxlint" => a.with_oxlint = Some(true),
             "--no-oxlint" => a.with_oxlint = Some(false),
+            "--lsp" => a.lsp = true,
             "--rules" => a.list_rules = true,
             "--print-config" => a.print_config = true,
+            "--stdin-filename" => a.stdin_filename = Some(val("--stdin-filename")?.into()),
             "--" => {
                 a.oxlint_args = it.by_ref().collect();
             }
             f if f.starts_with('-') && f.len() > 1 => return Err(format!("unknown option {f}")),
             _ => a.paths.push(arg.into()),
         }
+    }
+    if a.lsp && std::env::args().len() > 2 {
+        return Err("--lsp: no other options or paths allowed".into());
+    }
+    if let Some(f) = &a.stdin_filename {
+        if !a.paths.is_empty() {
+            return Err("--stdin-filename: no other paths allowed".into());
+        }
+        if a.fix {
+            return Err("--stdin-filename: --fix / --fix-suggestions not allowed".into());
+        }
+        if a.with_oxlint == Some(true) || !a.oxlint_args.is_empty() {
+            return Err("--stdin-filename: --with-oxlint / -- <oxlint args> not allowed".into());
+        }
+        if f.as_os_str().is_empty() || f.is_dir() {
+            return Err("--stdin-filename: needs a file path".into());
+        }
+        a.paths.push(f.clone());
+        a.with_oxlint = Some(false);
     }
     if a.paths.is_empty() {
         a.paths.push(".".into());
@@ -174,13 +202,9 @@ struct Report {
     /// oxlint's `help` / `url` (passed through in `--format json`).
     help: Option<String>,
     url: Option<String>,
-}
-
-fn rule_name(raw: &str, prefixes: &[String]) -> String {
-    match raw.split_once('/') {
-        Some((p, n)) if p == "vue" || prefixes.iter().any(|x| x == p) => n.to_string(),
-        _ => raw.to_string(),
-    }
+    /// Our `fix` (`{offset, length, text}`, or null) and `suggestions` for `--format json`.
+    fix: Value,
+    suggestions: Vec<Value>,
 }
 
 fn is_known(name: &str) -> bool {
@@ -198,144 +222,11 @@ fn is_ours(raw: &str, prefixes: &[String]) -> bool {
     }
 }
 
-fn effective_rules(
-    cfg: &Config,
-    file: &Path,
-    cli: &[(String, Option<Severity>)],
-) -> Vec<(String, RuleSetting)> {
-    let mut rules = cfg.rules_for(file);
-    for (raw, sev) in cli {
-        let name = rule_name(raw, &cfg.prefixes);
-        if name == "all" {
-            for d in rules::ALL {
-                rules.retain(|(n, _)| n != d.name);
-                rules.push((
-                    d.name.to_string(),
-                    RuleSetting {
-                        severity: *sev,
-                        options: Vec::new(),
-                    },
-                ));
-            }
-            continue;
-        }
-        let opts = rules
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, s)| s.options.clone())
-            .unwrap_or_default();
-        rules.retain(|(n, _)| *n != name);
-        rules.push((
-            name,
-            RuleSetting {
-                severity: *sev,
-                options: opts,
-            },
-        ));
-    }
-    rules
-}
-
-fn instantiate(
-    rules: &[(String, RuleSetting)],
-    settings: &Value,
-    prefix: &str,
-    warn_unknown: &Mutex<Vec<String>>,
-) -> Vec<ConfiguredRule> {
-    let mut out = Vec::new();
-    for (name, s) in rules {
-        let Some(sev) = s.severity else { continue };
-        match configure(name, sev, &s.options, settings) {
-            Ok(Some(r)) => out.push(r),
-            Ok(None) => {}
-            Err(_) => {
-                let e = format!("unknown rule {prefix}/{name}");
-                let mut w = warn_unknown.lock().unwrap();
-                if !w.contains(&e) {
-                    w.push(e);
-                }
-            }
-        }
-    }
-    out
-}
-
 /// A file to lint: path as shown (relative to cwd when under it), absolute path, config index.
 struct Target {
     shown: PathBuf,
     abs: PathBuf,
     cfg: usize,
-}
-
-/// Configs by file: `-c` (one for all), or the nearest config of each file (oxlint nested configs;
-/// a nested config replaces its parents, it is not merged with them).
-struct Configs {
-    cwd: PathBuf,
-    fixed: Option<usize>,
-    list: Vec<Config>,
-    by_path: HashMap<PathBuf, usize>,
-    by_dir: HashMap<PathBuf, usize>,
-    /// An `oxlint.config.*` found where no JSON config was (we cannot read it).
-    js_config: Option<PathBuf>,
-}
-
-impl Configs {
-    fn new(args: &Args, cwd: &Path) -> Result<Configs, String> {
-        let mut c = Configs {
-            cwd: cwd.to_path_buf(),
-            fixed: None,
-            list: Vec::new(),
-            by_path: HashMap::new(),
-            by_dir: HashMap::new(),
-            js_config: None,
-        };
-        if let Some(p) = &args.config {
-            c.fixed = Some(c.load(Some(config::absolute(p)))?);
-        } else if args.disable_nested_config {
-            c.fixed = Some(c.for_dir(cwd)?);
-        }
-        Ok(c)
-    }
-
-    fn load(&mut self, path: Option<PathBuf>) -> Result<usize, String> {
-        let key = path.clone().unwrap_or_default();
-        if let Some(&i) = self.by_path.get(&key) {
-            return Ok(i);
-        }
-        let cfg = match &path {
-            Some(p) => Config::load(p)?,
-            None => Config::empty(),
-        };
-        for w in &cfg.warnings {
-            eprintln!("warning: {w}");
-        }
-        self.list.push(cfg);
-        self.by_path.insert(key, self.list.len() - 1);
-        Ok(self.list.len() - 1)
-    }
-
-    /// Config for files in `dir` (absolute).
-    fn for_dir(&mut self, dir: &Path) -> Result<usize, String> {
-        if let Some(i) = self.fixed {
-            return Ok(i);
-        }
-        if let Some(&i) = self.by_dir.get(dir) {
-            return Ok(i);
-        }
-        let found = config::find_config(dir);
-        if found.is_none() && self.js_config.is_none() {
-            self.js_config = config::find_js_config(dir);
-        }
-        let i = self.load(found)?;
-        self.by_dir.insert(dir.to_path_buf(), i);
-        Ok(i)
-    }
-
-    /// The config `--print-config` shows (the one for the current directory).
-    fn for_cwd(&mut self) -> Result<usize, String> {
-        let cwd = self.cwd.clone();
-        self.for_dir(&cwd)
-    }
 }
 
 /// Path as reported: relative to `cwd` when under it (as oxlint prints it), else absolute.
@@ -349,7 +240,7 @@ fn collect_files(args: &Args, cfgs: &mut Configs) -> Result<Vec<Target>, String>
     let mut found = Vec::new();
     for p in &args.paths {
         let abs = config::absolute(p);
-        if abs.is_file() {
+        if abs.is_file() || args.stdin_filename.is_some() {
             found.push(abs);
             continue;
         }
@@ -428,15 +319,6 @@ fn write_fixed(path: &Path, read: &str, text: &str) -> Result<(), String> {
     res.map_err(err)
 }
 
-const MAX_FIX_PASSES: usize = 50;
-
-fn hash(s: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    s.hash(&mut h);
-    h.finish()
-}
-
 fn lint_file(
     t: &Target,
     args: &Args,
@@ -444,75 +326,45 @@ fn lint_file(
     unknown: &Mutex<Vec<String>>,
 ) -> Result<Vec<Report>, String> {
     let path = t.abs.as_path();
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", t.shown.display()))?;
-    // ESLint lints the text without a BOM and puts it back on fix output.
-    let bom = if text.starts_with('\u{feff}') {
-        "\u{feff}"
+    let text = if args.stdin_filename.is_some() {
+        args.stdin_text.clone()
     } else {
-        ""
+        std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", t.shown.display()))?
     };
-    let mut source = text[bom.len()..].to_string();
-    let prefix = cfg
-        .prefixes
-        .first()
-        .cloned()
-        .unwrap_or_else(|| config::DEFAULT_PREFIX.into());
-    let rules = instantiate(
-        &effective_rules(cfg, path, &args.cli_rules),
-        &cfg.settings,
-        &prefix,
-        unknown,
-    );
-    if rules.is_empty() {
-        return Ok(Vec::new());
+    let fix = match (args.fix, args.fix_suggestions) {
+        (false, _) => FixMode::Off,
+        (true, false) => FixMode::Fix,
+        (true, true) => FixMode::FixSuggestions,
+    };
+    // Unknown rules are reported before linting: a lint that panics loses nothing.
+    let plan = oxlint_vue_rs::plan(cfg, path, &args.cli_rules);
+    {
+        let mut u = unknown.lock().unwrap();
+        for e in &plan.unknown {
+            if !u.contains(e) {
+                u.push(e.clone());
+            }
+        }
     }
-    let opts = FileOptions {
-        settings: cfg.settings.clone(),
-        globals: cfg.globals.clone(),
-        template_directives: true,
-        prefixes: cfg.prefixes.clone(),
-        no_inline_config: args.no_inline_config,
-        ..Default::default()
-    };
-    let mut diags = lint_source(&source, path, &opts, &rules);
-    if args.fix {
-        let original = source.clone();
-        // ESLint stops after 10 passes; reorderings (`attributes-order`, `order-in-components`: one
-        // move per pass) combined with layout rules can need ~30 on real files. Stop on a cycle.
-        let mut seen = vec![hash(&source)];
-        for _ in 0..MAX_FIX_PASSES {
-            let mut ds = diags.clone();
-            if args.fix_suggestions {
-                for d in &mut ds {
-                    if d.fix.is_none()
-                        && let Some(s) = d.suggestions.first()
-                    {
-                        d.fix = Some(s.fix.clone());
-                    }
-                }
-            }
-            match apply_fixes(&source, &ds) {
-                Some(next) if next != source => {
-                    source = next;
-                    diags = lint_source(&source, path, &opts, &rules);
-                    let h = hash(&source);
-                    if seen.contains(&h) {
-                        break;
-                    }
-                    seen.push(h);
-                }
-                _ => break,
-            }
-        }
-        if source != original {
-            write_fixed(path, &text, &format!("{bom}{source}"))?;
-        }
+    let linted = lint_text(&text, path, cfg, &plan, args.no_inline_config, fix);
+    if linted.fixes_omitted {
+        eprintln!("warning: {}", oxlint_vue_rs::omitted_warning(&t.shown));
+    }
+    let (prefix, source) = (linted.prefix, linted.source);
+    if source != text[linted.bom.len()..] {
+        write_fixed(path, &text, &format!("{}{source}", linted.bom))?;
     }
     let lines = LineIndex::for_source(&source, path.extension().is_some_and(|e| e == "vue"));
-    Ok(diags
+    let crlf = oxlint_vue_rs::crlf_only(&source);
+    Ok(linted
+        .diags
         .into_iter()
         .map(|d| {
             let [line, column, end_line, end_column] = d.location(&lines, &source);
+            let edit = |f: &oxlint_vue_rs::Fix| {
+                json!({"offset": f.span.start, "length": f.span.end - f.span.start,
+                    "text": oxlint_vue_rs::fix_text(crlf, &f.text)})
+            };
             Report {
                 file: t.shown.clone(),
                 line,
@@ -531,6 +383,12 @@ fn lint_file(
                 fixable: d.fix.is_some(),
                 help: None,
                 url: None,
+                fix: d.fix.as_ref().map_or(Value::Null, edit),
+                suggestions: d
+                    .suggestions
+                    .iter()
+                    .map(|s| json!({"desc": s.desc, "fix": edit(&s.fix)}))
+                    .collect(),
             }
         })
         .collect())
@@ -646,6 +504,8 @@ fn run_oxlint(
             fixable: false,
             help: text("help"),
             url: text("url"),
+            fix: Value::Null,
+            suggestions: Vec::new(),
         });
     }
     Ok(OxlintRun {
@@ -687,6 +547,12 @@ fn print(reports: &[Report], format: &str, files: usize) {
                         if let Some(x) = x {
                             v[k] = x.as_str().into();
                         }
+                    }
+                    if !r.fix.is_null() {
+                        v["fix"] = r.fix.clone();
+                    }
+                    if !r.suggestions.is_empty() {
+                        v["suggestions"] = r.suggestions.clone().into();
                     }
                     v
                 })
@@ -795,8 +661,15 @@ fn s(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
+/// Print the config warnings of the configs loaded since the last call.
+fn warn(cfgs: &mut Configs) {
+    for w in std::mem::take(&mut cfgs.warnings) {
+        eprintln!("warning: {w}");
+    }
+}
+
 /// Worker thread stack (deeply nested templates / expressions).
-const WORKER_STACK: usize = 256 << 20;
+const WORKER_STACK: usize = 1 << 30;
 
 fn main() -> ExitCode {
     let mut args = match parse_args() {
@@ -807,14 +680,20 @@ fn main() -> ExitCode {
         }
     };
     let cwd = config::absolute(&std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let mut cfgs = match Configs::new(&args, &cwd) {
+    if args.lsp {
+        return oxlint_vue_rs::lsp::run(WORKER_STACK);
+    }
+    let mut cfgs = match Configs::new(args.config.as_deref(), !args.disable_nested_config, &cwd) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::from(2);
         }
     };
-    let cwd_cfg = match cfgs.for_cwd() {
+    warn(&mut cfgs);
+    let cwd_cfg = cfgs.for_cwd();
+    warn(&mut cfgs);
+    let cwd_cfg = match cwd_cfg {
         Ok(i) => i,
         Err(e) => {
             eprintln!("error: {e}");
@@ -845,7 +724,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args.print_config {
-        let rules = effective_rules(cfg, &cwd.join("x.vue"), &args.cli_rules);
+        let rules = config::effective_rules(cfg, &cwd.join("x.vue"), &args.cli_rules);
         let obj: serde_json::Map<String, Value> = rules
             .into_iter()
             .map(|(n, s)| {
@@ -867,7 +746,15 @@ fn main() -> ExitCode {
     }
 
     let prefixes = cfg.prefixes.clone();
-    let files = match collect_files(&args, &mut cfgs) {
+    if args.stdin_filename.is_some()
+        && let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut args.stdin_text)
+    {
+        eprintln!("error: stdin: {e}");
+        return ExitCode::from(2);
+    }
+    let files = collect_files(&args, &mut cfgs);
+    warn(&mut cfgs);
+    let files = match files {
         Ok(f) => f,
         Err(e) => {
             eprintln!("error: {e}");
@@ -915,7 +802,8 @@ fn main() -> ExitCode {
         Vec::new()
     };
     let args = args;
-    if files.is_empty() && oxlint_bin.is_none() {
+    // An ignored `--stdin-filename` is a clean run: editors lint whatever file is open.
+    if files.is_empty() && oxlint_bin.is_none() && args.stdin_filename.is_none() {
         say("No files found to lint. Please check your paths and ignore patterns.");
         return ExitCode::from(1);
     }
