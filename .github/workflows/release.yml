@@ -12,10 +12,12 @@
 #                                   OIDC policy on the publisher; VSCE_PAT secret only as a fallback, global PATs stop
 #                                   working on 2027-01-27).
 #   jetbrains_publish (default false): also publish the JetBrains plugin to the JetBrains Marketplace
-#                                   (JETBRAINS_TOKEN secret; skipped when unset). The first upload of the plugin
+#                                   (JETBRAINS_TOKEN secret). The first upload of the plugin
 #                                   must be done by hand on plugins.jetbrains.com.
 # The editor plugins get the Cargo.toml version; the release also carries `oxlint-vue-rs-<version>.vsix` and
 # `oxlint-vue-jetbrains-<version>.zip`.
+# No tests here: ci.yml tests every commit, release from a green main. Jobs are independent: a failed publish to
+# one registry does not stop the others or the GitHub release; re-run with only the failed target checked.
 # With all off it is a dry run: everything is built and kept as workflow artifacts.
 name: release
 
@@ -51,20 +53,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --release --locked
-
   build:
-    needs: test
     strategy:
       fail-fast: false
       matrix:
@@ -89,36 +78,18 @@ jobs:
       - if: matrix.musl
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Smoke test
+      - name: Collect the binary
         shell: bash
-        run: |
-          bin=target/${{ matrix.target }}/release/oxlint-vue-rs
-          [ -f "$bin.exe" ] && bin="$bin.exe"
-          run=("$bin")
-          # x86_64 macOS binary on the arm64 runner: through Rosetta when it is installed.
-          if [ "${{ matrix.target }}" = "x86_64-apple-darwin" ]; then
-            if arch -x86_64 /usr/bin/true 2>/dev/null; then run=(arch -x86_64 "$bin"); else run=(); echo "::notice::no Rosetta, smoke test skipped"; fi
-          fi
-          if [ ${#run[@]} -gt 0 ]; then
-            "${run[@]}" --version
-            printf '<template><div v-for="i in x">{{i}}</div></template>\n' > smoke.vue
-            # exactly 1 = problems found; 0 = rule did not fire, 2 = usage error, 101 = panic
-            set +e; "${run[@]}" --no-oxlint -D require-v-for-key smoke.vue; rc=$?; set -e
-            [ "$rc" -eq 1 ] || { echo "::error::smoke test: expected exit 1, got $rc"; exit 1; }
-          fi
-          mkdir -p out && cp "$bin" out/
+        run: mkdir -p out && cp target/${{ matrix.target }}/release/oxlint-vue-rs* out/ && rm -f out/*.d out/*.pdb
       - uses: actions/upload-artifact@v4
         with:
           name: bin-${{ matrix.target }}
           path: out/*
           if-no-files-found: error
 
-  npm:
+  npm-pack:
     needs: build
     runs-on: ubuntu-22.04
-    permissions:
-      contents: read
-      id-token: write # npm provenance / trusted publishing
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -147,8 +118,28 @@ jobs:
         with:
           name: npm-tarballs
           path: tarballs/*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-dist
+          path: dist-npm
+
+  npm-publish:
+    needs: npm-pack
+    if: inputs.npm_publish
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write # npm provenance / trusted publishing
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-dist
+          path: dist-npm
       - name: Publish to npm
-        if: inputs.npm_publish
         env:
           # Empty secret → npm >= 11.5 uses trusted publishing (OIDC); the first publish of a name needs a token.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -171,8 +162,7 @@ jobs:
           for p in dist-npm/platforms/*; do publish "$p"; done
           publish dist-npm/oxlint-vue-rs
 
-  crates:
-    needs: test
+  crates-publish:
     if: inputs.crates_publish
     runs-on: ubuntu-22.04
     permissions:
@@ -194,16 +184,12 @@ jobs:
         uses: rust-lang/crates-io-auth-action@v1
         id: auth
       - if: steps.check.outputs.skip != 'true'
-        run: cargo publish --locked
+        run: cargo publish --locked --no-verify # ci.yml already built and tested this commit
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
   vscode:
-    needs: test
     runs-on: ubuntu-22.04
-    permissions:
-      contents: read
-      id-token: write # VS Code Marketplace Trusted Publishing (vsce --oidc)
     defaults:
       run:
         working-directory: editors/vscode
@@ -225,8 +211,23 @@ jobs:
           name: vscode-vsix
           path: editors/vscode/*.vsix
           if-no-files-found: error
+
+  vscode-publish:
+    needs: vscode
+    if: inputs.vscode_publish
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write # VS Code Marketplace Trusted Publishing (vsce --oidc)
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: vscode-vsix
       - name: Publish
-        if: inputs.vscode_publish
+        shell: bash
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: |
@@ -235,7 +236,6 @@ jobs:
           else npx --yes @vscode/vsce@^4 publish --packagePath "$vsix" --oidc; fi
 
   jetbrains:
-    needs: test
     runs-on: ubuntu-22.04
     defaults:
       run:
@@ -251,7 +251,6 @@ jobs:
       - name: Build the plugin zip
         run: |
           version=$(grep -m1 '^version' ../../Cargo.toml | cut -d'"' -f2)
-          echo "VERSION=$version" >> "$GITHUB_ENV"
           ./gradlew -Pversion="$version" buildPlugin
           ls "build/distributions/oxlint-vue-jetbrains-$version.zip"
       - uses: actions/upload-artifact@v4
@@ -259,15 +258,31 @@ jobs:
           name: jetbrains-zip
           path: editors/jetbrains/build/distributions/*.zip
           if-no-files-found: error
+
+  jetbrains-publish:
+    needs: jetbrains
+    if: inputs.jetbrains_publish
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: editors/jetbrains
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
       - name: Publish
-        if: inputs.jetbrains_publish
         env:
           PUBLISH_TOKEN: ${{ secrets.JETBRAINS_TOKEN }} # publishing.token defaults to env PUBLISH_TOKEN
         run: |
-          if [ -n "$PUBLISH_TOKEN" ]; then ./gradlew -Pversion="$VERSION" publishPlugin; else echo "::notice::JETBRAINS_TOKEN is not set, JetBrains Marketplace skipped"; fi
+          [ -n "$PUBLISH_TOKEN" ] || { echo "::error::JETBRAINS_TOKEN is not set"; exit 1; }
+          ./gradlew -Pversion="$(grep -m1 '^version' ../../Cargo.toml | cut -d'"' -f2)" publishPlugin
 
   github-release:
-    needs: [npm, vscode, jetbrains]
+    needs: [npm-pack, vscode, jetbrains]
     if: inputs.github_release
     runs-on: ubuntu-22.04
     permissions:

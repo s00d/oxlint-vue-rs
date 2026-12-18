@@ -25,9 +25,10 @@ Actions → **release** → Run workflow on `main`:
 | `vscode_publish` | VS Code Marketplace |
 | `jetbrains_publish` | JetBrains Marketplace |
 
-The run tests, builds and smoke-tests the binaries, assembles and publint-checks the npm packages and builds both
-editor plugins every time; with every input off it is a dry run (all kept as workflow artifacts). Versions already
-on crates.io / npm are skipped, so a re-run finishes a partial publish.
+The run does not test (ci.yml does, release from a green `main`). It builds the binaries, the npm packages
+(publint-checked) and both editor plugins every time; with every input off it is a dry run (all kept as workflow
+artifacts). Each publish is its own job: one that fails does not stop the others or the GitHub release; re-run with
+only that input checked. Versions already on crates.io / npm are skipped.
 
 Credentials:
 
@@ -35,7 +36,7 @@ Credentials:
   crates.io → crate → Settings → Trusted Publishing (`s00d/oxlint-vue-rs`, `release.yml`, no environment); npmjs.com
   → each of the 9 packages → Settings → Trusted publisher (GitHub Actions, `release.yml`); the Marketplace
   publisher's OIDC policy (`VSCE_PAT` is only a fallback).
-- **JetBrains Marketplace** — the repository secret `JETBRAINS_TOKEN` (skipped when unset). The plugin's first
+- **JetBrains Marketplace** — the repository secret `JETBRAINS_TOKEN`. The plugin's first
   upload is done by hand on plugins.jetbrains.com.
 
 Check: `npm view oxlint-vue-rs@X.Y.Z optionalDependencies`, then in an empty directory
