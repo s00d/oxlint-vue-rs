@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.0 — 2026-12-18
+
+Editor support: a language server and plugins for VS Code and JetBrains IDEs.
+
+- New: `oxlint-vue-rs --lsp` — a language server on stdio for `.vue` files: diagnostics as you type, quick fixes,
+  suggestions, fix all (`source.fixAll.oxlint-vue-rs`, the `--fix` result as one edit), re-lint when
+  `.oxlintrc.json` (or a file it `extends`) changes; init option `configPath`.
+- New: `--stdin-filename <path>` lints stdin as the file `path` (its config and ignores); `-f json` carries each
+  problem's `fix` and `suggestions` edits (UTF-8 byte offsets after a leading BOM).
+- New: [VS Code extension](editors/vscode/README.md) (`s00d.oxlint-vue-rs`) and
+  [JetBrains plugin](editors/jetbrains/README.md) (2026.1.4+): one plugin for vue-rs, oxlint and oxfmt, each
+  engine switchable, binaries found in the project's `node_modules`, a status report that says what to install.
+- Robustness limits (CLI and server): a file over 512 KiB or nested deeper than 10 000 brackets gets one
+  "not linted" error instead of a stack overflow; fixes and suggestions stop past 32 MiB of fix text per file
+  (problems are still reported, with a warning). The CLI's lint workers run on a 1 GiB stack.
+- Performance: every rule is linear in the file size — quadratic scans removed from `attributes-order`,
+  `this-in-template`, `no-use-computed-property-like-method`, `use-v-on-exact`, `no-template-shadow`,
+  `object-shorthand`, `no-unused-vars`, `html-indent` / `script-indent` and the template scope and property-reference
+  analysis shared by `no-undef-properties`, `no-unused-properties`, `no-mutating-props` and others (long tags, deep
+  nesting, many references).
+- `no-implicit-coercion`: a recommendation over 60 characters is shortened with `…` in the message (nested
+  `!!!…` made the output quadratic); the fix keeps the whole text.
+
 ## 0.1.4 — 2026-11-12
 
 Fixes checked by a new harness (`tests/fixes.rs`, `scripts/fix-check.mjs`): every fix and suggestion on every
