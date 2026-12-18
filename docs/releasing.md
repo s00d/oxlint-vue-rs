@@ -23,6 +23,7 @@ Actions → **release** → Run workflow on `main`:
 | `crates_publish` | crates.io |
 | `npm_publish` | npm: the 8 platform packages `@oxlint-vue-rs/<platform>` first, then `oxlint-vue-rs` |
 | `vscode_publish` | VS Code Marketplace |
+| `openvsx_publish` | Open VSX (Cursor, VSCodium, …) |
 | `jetbrains_publish` | JetBrains Marketplace |
 
 The run does not test (ci.yml does, release from a green `main`). It builds the binaries, the npm packages
@@ -36,6 +37,8 @@ Credentials:
   crates.io → crate → Settings → Trusted Publishing (`s00d/oxlint-vue-rs`, `release.yml`, no environment); npmjs.com
   → each of the 9 packages → Settings → Trusted publisher (GitHub Actions, `release.yml`); the Marketplace
   publisher's OIDC policy (`VSCE_PAT` is only a fallback).
+- **Open VSX** — the repository secret `OVSX_PAT` (an access token of the open-vsx.org account that owns namespace
+  `s00d`).
 - **JetBrains Marketplace** — the repository secret `JETBRAINS_TOKEN`. The plugin's first
   upload is done by hand on plugins.jetbrains.com.
 

@@ -156,12 +156,13 @@ could not write), 2 usage or config error. `OXLINT_VUE_RS_BINARY=/path/to/binary
 ## Editors
 
 - **VS Code** — [Oxlint Vue](https://marketplace.visualstudio.com/items?itemName=s00d.oxlint-vue-rs) (`s00d.oxlint-vue-rs`):
-  vue-rs, oxlint and oxfmt in one extension, each switchable. Cursor and other forks: install the `.vsix` from the
+  vue-rs, oxlint and oxfmt in one extension, each switchable. Cursor, VSCodium and other forks:
+  [Open VSX](https://open-vsx.org/extension/s00d/oxlint-vue-rs), or the `.vsix` from the
   [releases](https://github.com/s00d/oxlint-vue-rs/releases) (*Extensions: Install from VSIX…*).
   [editors/vscode](editors/vscode/README.md)
-- **JetBrains** (PhpStorm, WebStorm, IntelliJ IDEA Ultimate 2026.1.4+) — the same three engines; JetBrains
-  Marketplace once public, until then the `.zip` from the releases (*Settings | Plugins | ⚙ | Install Plugin from
-  Disk*). [editors/jetbrains](editors/jetbrains/README.md)
+- **JetBrains** (PhpStorm, WebStorm, IntelliJ IDEA Ultimate 2026.1.4+) — the same three engines; [JetBrains
+  Marketplace](https://plugins.jetbrains.com/plugin/37481-oxlint-vue), or the `.zip` from the releases (*Settings |
+  Plugins | ⚙ | Install Plugin from Disk*). [editors/jetbrains](editors/jetbrains/README.md)
 - **Any LSP editor** — `oxlint-vue-rs --lsp` (stdio, `.vue` files; init option `configPath`):
 
 ```lua

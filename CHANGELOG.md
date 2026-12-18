@@ -5,6 +5,8 @@
 - Fix (VS Code): oxlint failed to load `jsPlugins` from `.oxlintrc.json` ("JS plugins are not supported in JS
   runtimes which do not support external `ArrayBuffer`s (e.g. Electron)"). With `oxlintVueRs.nodePath` empty,
   oxlint and oxfmt now run on `node` from `PATH`; VS Code's own Node is only the fallback.
+- The VS Code extension is also published to [Open VSX](https://open-vsx.org/extension/s00d/oxlint-vue-rs)
+  (Cursor, VSCodium and other forks).
 - VS Code Marketplace and JetBrains Marketplace pages: a full description, What's New from this changelog, and
   screenshots.
 
