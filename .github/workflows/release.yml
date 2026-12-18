@@ -262,9 +262,9 @@ jobs:
       - name: Publish
         if: inputs.jetbrains_publish
         env:
-          ORG_GRADLE_PROJECT_intellijPlatformPublishingToken: ${{ secrets.JETBRAINS_TOKEN }} # publishing.token's default source
+          PUBLISH_TOKEN: ${{ secrets.JETBRAINS_TOKEN }} # publishing.token defaults to env PUBLISH_TOKEN
         run: |
-          if [ -n "$ORG_GRADLE_PROJECT_intellijPlatformPublishingToken" ]; then ./gradlew -Pversion="$VERSION" publishPlugin; else echo "::notice::JETBRAINS_TOKEN is not set, JetBrains Marketplace skipped"; fi
+          if [ -n "$PUBLISH_TOKEN" ]; then ./gradlew -Pversion="$VERSION" publishPlugin; else echo "::notice::JETBRAINS_TOKEN is not set, JetBrains Marketplace skipped"; fi
 
   github-release:
     needs: [npm, vscode, jetbrains]
