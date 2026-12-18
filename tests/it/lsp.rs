@@ -36,11 +36,16 @@ const TEXTS: &[&str] = &[
     "<template><div></div></template>\n<script>\nlet = ;\n</script>\n",
 ];
 
-/// A file URI, every byte but `[A-Za-z0-9/._-]` percent-encoded.
+/// A file URI (`file:///C:/…` on Windows), every byte but `[A-Za-z0-9/._-:]` percent-encoded.
 fn uri(p: &std::path::Path) -> Uri {
+    // `C:\a\b` → `file:///C:/a/b` on Windows; POSIX paths already start with `/`.
+    let mut path = p.to_str().unwrap().replace('\\', "/");
+    if !path.starts_with('/') {
+        path.insert(0, '/');
+    }
     let mut u = String::from("file://");
-    for b in p.to_str().unwrap().bytes() {
-        if b.is_ascii_alphanumeric() || b"/._-".contains(&b) {
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"/._-:".contains(&b) {
             u.push(b as char);
         } else {
             u.push_str(&format!("%{b:02X}"));
