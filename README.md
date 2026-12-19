@@ -1,8 +1,13 @@
+<img src="https://raw.githubusercontent.com/s00d/oxlint-vue-rs/main/editors/vscode/images/icon.png" width="96" align="right" alt="">
+
 # oxlint-vue-rs
 
 [![npm version](https://img.shields.io/npm/v/oxlint-vue-rs/latest?style=for-the-badge)](https://www.npmjs.com/package/oxlint-vue-rs)
 [![Crates.io](https://img.shields.io/crates/v/oxlint-vue-rs?style=for-the-badge)](https://crates.io/crates/oxlint-vue-rs)
 [![CI](https://img.shields.io/github/actions/workflow/status/s00d/oxlint-vue-rs/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/s00d/oxlint-vue-rs/actions/workflows/ci.yml)
+[![VS Code Marketplace](https://vsmarketplacebadges.dev/version-short/s00d.oxlint-vue-rs.svg?style=for-the-badge&label=VS%20Code)](https://marketplace.visualstudio.com/items?itemName=s00d.oxlint-vue-rs)
+[![Open VSX](https://img.shields.io/open-vsx/v/s00d/oxlint-vue-rs?style=for-the-badge&label=Open%20VSX)](https://open-vsx.org/extension/s00d/oxlint-vue-rs)
+[![JetBrains Plugin](https://img.shields.io/jetbrains/plugin/v/37481?style=for-the-badge&label=JetBrains)](https://plugins.jetbrains.com/plugin/37481-oxlint-vue)
 [![GitHub release](https://img.shields.io/github/v/release/s00d/oxlint-vue-rs?style=for-the-badge)](https://github.com/s00d/oxlint-vue-rs/releases)
 [![eslint-plugin-vue](https://img.shields.io/badge/eslint--plugin--vue-10.12.1-4fc08d?style=for-the-badge)](docs/rules.md)
 [![Rules](https://img.shields.io/badge/rules-210%20%2B%2046%20native-4fc08d?style=for-the-badge)](docs/rules.md)

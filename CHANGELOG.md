@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2 — 2026-12-19
+
+- An icon for the VS Code extension and the JetBrains plugin.
+- VS Code extension: keywords, homepage and issue links, a gallery banner, and this changelog in the
+  Marketplace's Changelog tab.
+- README: VS Code Marketplace, Open VSX and JetBrains Marketplace badges.
+
 ## 0.2.1 — 2026-12-18
 
 - Fix (VS Code): oxlint failed to load `jsPlugins` from `.oxlintrc.json` ("JS plugins are not supported in JS

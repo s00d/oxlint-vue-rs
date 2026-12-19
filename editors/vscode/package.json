@@ -2,12 +2,21 @@
   "name": "oxlint-vue-rs",
   "displayName": "Oxlint Vue (oxlint-vue-rs + oxlint + oxfmt)",
   "description": "eslint-plugin-vue rules (oxlint-vue-rs), oxlint and oxfmt in one extension: problems, quick fixes, fix all, formatting.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "publisher": "s00d",
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#1f2a37",
+    "theme": "dark"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/s00d/oxlint-vue-rs"
+  },
+  "homepage": "https://github.com/s00d/oxlint-vue-rs/tree/main/editors/vscode#readme",
+  "bugs": {
+    "url": "https://github.com/s00d/oxlint-vue-rs/issues"
   },
   "engines": {
     "vscode": "^1.91.0"
@@ -15,6 +24,16 @@
   "categories": [
     "Linters",
     "Formatters"
+  ],
+  "keywords": [
+    "vue",
+    "oxlint",
+    "oxfmt",
+    "oxc",
+    "eslint-plugin-vue",
+    "linter",
+    "formatter",
+    "lsp"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
@@ -44,7 +63,9 @@
     ],
     "codeActions": [
       {
-        "languages": ["vue"],
+        "languages": [
+          "vue"
+        ],
         "actions": {
           "kind": "source.fixAll.oxlint-vue-rs",
           "title": "Fix all vue-rs problems",
@@ -57,7 +78,11 @@
       "properties": {
         "oxlintVueRs.vueRs.enable": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "scope": "resource",
           "description": "Vue rules (oxlint-vue-rs --lsp) in .vue files. auto: on when the binary is found."
@@ -70,7 +95,11 @@
         },
         "oxlintVueRs.oxlint.enable": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "scope": "resource",
           "description": "oxlint language server (oxlint --lsp). auto: on when node_modules/oxlint is found (in the workspace folder or above, up to the repository root: .git/.hg)."
@@ -83,7 +112,11 @@
         },
         "oxlintVueRs.oxfmt.enable": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "scope": "resource",
           "description": "oxfmt formatter (oxfmt --lsp). auto: on when node_modules/oxfmt is found (in the workspace folder or above, up to the repository root: .git/.hg)."
@@ -109,7 +142,7 @@
     "pretest": "node esbuild.mjs && npm ci --prefix test/fixture-ox --no-audit --no-fund",
     "test": "vscode-test",
     "test:docker": "sh test/docker/run.sh",
-    "package": "node esbuild.mjs --production && vsce package --no-dependencies"
+    "package": "node esbuild.mjs --production && node -e \"require('fs').copyFileSync('../../CHANGELOG.md','CHANGELOG.md')\" && vsce package --no-dependencies"
   },
   "dependencies": {
     "vscode-languageclient": "^12.0.0"
